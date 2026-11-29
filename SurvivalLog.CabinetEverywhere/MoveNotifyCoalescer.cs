@@ -39,6 +39,7 @@ internal static class MoveNotifyCoalescer
     private static int _depth;
     private static bool Active => _depth > 0;
     private static readonly Dictionary<long, HashSet<long>> _pairs = new();
+    private static long _pickToOwner; // 拾入指定包窗的目标包（0=其余窗，兜底同步背包）
     private static long _swallowAdd, _swallowDel, _swallowSync, _swallowRefresh, _swallowDock; // 窗内累计（日志对账）
     private static System.Diagnostics.Stopwatch _windowSw;
     private static long _windows, _lastLogMs; // 累计窗数/日志限频
@@ -80,11 +81,15 @@ internal static class MoveNotifyCoalescer
                      })
                 patched += PatchWindow(h, im, name);
 
-            // ①（V1.3）无参窗：批量拾取三入口（OnRequestPickAll 官方列表全拾 + OnGroundDockPick
-            // 脚边横排批拾 + OnGroundDockPickTo 拾入指定包——实测 142s 卡死：mod 侧栏拾取/脚边
-            // 拾取不走已包的搬运窗，每件 21015 全链放行）。无参 → 批末走空对兜底（见 Exit）。
-            foreach (var name in new[] { "OnRequestPickAll", "OnGroundDockPick", "OnGroundDockPickTo" })
+            // ①（V1.3）无参窗：批量拾取两入口（OnRequestPickAll 官方列表全拾 + OnGroundDockPick
+            // 脚边横排批拾——实测 142s 卡死：mod 侧栏拾取/脚边拾取不走已包的搬运窗，每件 21015
+            // 全链放行）。无参 → 批末走空对兜底（见 Exit）。
+            foreach (var name in new[] { "OnRequestPickAll", "OnGroundDockPick" })
                 patched += PatchWindowNp(h, typeof(GameCore.HotUpdate.Battle.Logic.DropItemManager), name);
+
+            // ①（V1.3）拾入指定包窗：OnGroundDockPickTo(instanceId, toOwnerId, x, y)（脚边横排拖进格子）
+            //    ——同上无搬运窗；目标包可为柜子/后备箱，批末须同步 toOwnerId 而非背包（见 Exit）
+            patched += PatchWindowNp(h, typeof(GameCore.HotUpdate.Battle.Logic.DropItemManager), "OnGroundDockPickTo", nameof(EnterPrefixPickTo));
 
             // ①（V1.3）全部丢弃专用窗：DropAllFromBag(long ownerId)（V1.1 误包 RA_DiscardAll 弹框帧）。
             // 带 ownerId 注入 → 记 (ownerId,ownerId) 对 → 批末 SyncBothBags(owner,owner) 整包追平
@@ -145,13 +150,13 @@ internal static class MoveNotifyCoalescer
     }
 
     /// <summary>无参窗（丢弃/批量拾取入口：无 fromOwnerId 可注入，批末走空对兜底刷新）。</summary>
-    private static int PatchWindowNp(Harmony h, System.Type type, string method)
+    private static int PatchWindowNp(Harmony h, System.Type type, string method, string prefixName = nameof(EnterPrefixNp))
     {
         try
         {
             var m = AccessTools.Method(type, method);
             if (m == null) return 0;
-            var prefix = new HarmonyMethod(typeof(MoveNotifyCoalescer), nameof(EnterPrefixNp));
+            var prefix = new HarmonyMethod(typeof(MoveNotifyCoalescer), prefixName);
             var fin = new HarmonyMethod(typeof(MoveNotifyCoalescer), nameof(ExitFinalizer));
             h.Patch(m, prefix: prefix, finalizer: fin);
             return 1;
@@ -258,6 +263,13 @@ internal static class MoveNotifyCoalescer
         EnterWindow();
     }
 
+    /// <summary>拾入指定包窗（OnGroundDockPickTo）：批末空对兜底改对其目标包发自环。</summary>
+    private static void EnterPrefixPickTo(long toOwnerId)
+    {
+        EnterWindow();
+        if (toOwnerId > 0) _pickToOwner = toOwnerId;
+    }
+
     /// <summary>丢弃专用窗（DropAllFromBag(long ownerId)：记自环对，批末 SyncBothBags 追平 Data 层）。</summary>
     private static void EnterPrefixOwner(long ownerId)
     {
@@ -297,6 +309,7 @@ internal static class MoveNotifyCoalescer
         if (_depth == 0)
         {
             _swallowAdd = _swallowDel = _swallowSync = _swallowRefresh = _swallowDock = 0;
+            _pickToOwner = 0;
             _windowSw = System.Diagnostics.Stopwatch.StartNew();
         }
         _depth++;
@@ -333,9 +346,10 @@ internal static class MoveNotifyCoalescer
             // 空对兜底（V1.3 升级）：3002/3005 被吞=Redux Data 层无增量——仅刷视图不够（丢弃实测
             // 显示不更新）。对背包 owner 发 (bag,bag) 自环 SyncBothBags=官方 3031 整包→Data 层
             // 权威追平（OnSyncBagItems→Ac_Item_SyncBagItems→Redux 整包替换），再整刷一次视图。
+            // 拾入指定包窗改对其目标包发自环：目标=柜子时同步背包无效，柜子界面要再动一件才现形。
             try
             {
-                long bag = RailData.BagOwner();
+                long bag = _pickToOwner > 0 ? _pickToOwner : RailData.BagOwner();
                 if (bag > 0 && im != null) im.SyncBothBags(bag, bag);
                 GameCore.HotUpdate.ReduxUI.Ac_Item_RefreshAllBagViews.SendAction();
                 flushed = -1;
