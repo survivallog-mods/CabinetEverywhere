@@ -27,6 +27,7 @@ internal static class CookingFx
     // ---- 探活状态机（TagFilter 同款语义；不做 WebView 引用判等，重建检测纯靠探针回包）----
     private static bool _alive;
     private static int _probeState;      // 0=等回包/未知 1=最近一探明确 absent（许可注入一剂）
+    private static int _injTries;        // 注入剂次：奇数无回调、偶数退回带回调（RailUi.InjectBootstrap 同款，2026-11-29 回调瘦身）
     private static Il2CppSystem.Action<string> _probeCb, _ackCb;
     private static bool _tablePushed;     // 静态表本 WebView 生命周期已推（JS 侧随重建清空，alive 沿补推）
     private static string _lastIcons;     // 同串免重推（成功一次即缓存；重建沿复位——I2①）
@@ -85,7 +86,7 @@ internal static class CookingFx
                     {
                         if (r == "1")
                         {
-                            if (!_alive) { _alive = true; _probeState = 0; _tablePushed = false; } // 注入成功沿：补推一包
+                            if (!_alive) { _alive = true; _probeState = 0; _injTries = 0; _tablePushed = false; } // 注入成功沿：补推一包
                         }
                         else
                         {
@@ -125,7 +126,10 @@ internal static class CookingFx
             }
             if (_probeState != 1) return;
             _probeState = 0;
-            web.ExecuteJavaScript(BootstrapJs, _ackCb);
+            /* 2026-11-29 回调瘦身：首剂无回调，探针仍 absent 则下一剂退回带回调、如此交替（RailUi.InjectBootstrap 同款） */
+            _injTries++;
+            if ((_injTries & 1) == 0) web.ExecuteJavaScript(BootstrapJs, _ackCb);
+            else web.ExecuteJavaScript(BootstrapJs);
         }
         catch (Exception e)
         {
@@ -378,7 +382,7 @@ internal static class CookingFx
         try
         {
             var literal = json.Replace("\\", "\\\\").Replace("'", "\\'");
-            web.ExecuteJavaScript("window.__CEFX__&&window.__CEFX__." + entry + "('" + literal + "')", _ackCb);
+            web.ExecuteJavaScript("window.__CEFX__&&window.__CEFX__." + entry + "('" + literal + "')");
             return true;
         }
         catch (Exception e)

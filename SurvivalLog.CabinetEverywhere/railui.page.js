@@ -6556,6 +6556,7 @@
        （有洞永不 commit，30s 超时弃——丢片由心跳重推新 pid 自愈），对任意乱序/重复/迟到
        均幂等安全。 */
     _pcBuf: null, _pcPid: -1, _pcFill: 0, _pcAt: 0,
+    _pcDone: 0, /* 最近一个齐片且合法的包 pid（C# 探针搭车回读做送达确认——2026-11-29 推送改无回调后回执退役） */
     pushChunk: function (pid, seq, total, s) {
       var now = Date.now();
       if (pid < this._pcPid) return;                 /* 旧包迟到片：弃（乱序安全核心；_pcPid=单调
@@ -6570,7 +6571,7 @@
       if (this._pcFill < total) return;              /* 有洞不 commit：等齐（丢片由新 pid 重推） */
       var joined = this._pcBuf.join('');
       this._pcBuf = null;
-      try { setData(JSON.parse(joined)); }
+      try { var pkt = JSON.parse(joined); this._pcDone = pid; setData(pkt); } /* 齐片且合法=送达（渲染异常不算丢包，故先记后渲染） */
       catch (e) { try { console.warn('[CERail] 分片重组失败（齐片仍解析失败——契约非严格 JSON？）', e && (e.message || e)); } catch (e2) { } }
     },
     ver: 1,

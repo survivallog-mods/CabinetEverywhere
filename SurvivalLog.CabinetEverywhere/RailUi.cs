@@ -55,11 +55,12 @@ internal static class RailUi
     private static bool _bootstrapLive;                  // 已探测到 __CERAIL__ 存活（本次 WebView 生命周期内）
     private static int _probeState;                      // 0=等待探针回包/未知 1=最近一探明确 absent（许可注入一剂）
     private static Il2CppSystem.Action<string> _probeCb; // 探活回调（仅主帧创建一次）
-    private static Il2CppSystem.Action<string> _pushAckCb; // v1.8.10 十三批六追：推送空回调（单参 ExecuteJavaScript 在本机 Vuplex 组合下静默丢弃，见 PushIfDue 注释）
-    // ---- v1.8.10 八追：推送回执账本（断流可见化）----
-    // 回调达=该条 ExecuteJavaScript 已在页面执行（微包与大包共用同一回调对象，故账本按
-    // 「条」计不按「包」计）；Vuplex 回调线程不确定 → Interlocked。缺口=已发未回执。
+    private static Il2CppSystem.Action<string> _pushAckCb; // 带回调通道用的空回调（ping / 注入退回；惰性建见 PushAckCallback）
+    // ---- v1.8.10 八追：推送送达账本（断流可见化）----
+    // 2026-11-29 回调瘦身后改按「包」计：_pushSent=已发分片包数，_pushAcked=探针回读到页面已 commit
+    // 的 pid 时对齐（见 InjectBootstrap）。Vuplex 回调线程不确定 → Interlocked。缺口=已发未确认。
     private static long _pushSent, _pushAcked;
+    private static int _injTries;      // bootstrap 注入剂次：奇数无回调、偶数退回带回调（探针仍 absent 才有下一剂）
     private static long _pushPid; // 八追九点修订：分片推送实例号（单调递增，JS 按 pid 弃旧包迟到片）
     private static long _lastAckAt, _lastWatchdogLog; // 秒制（UtcNow.Ticks/1e7）
     private static bool _watchdogTripped;
@@ -67,6 +68,13 @@ internal static class RailUi
     { /* 回调体零动作红线不动，仅计数（命名方法=与 drainCb 同款 ConvertDelegate 模式） */
         System.Threading.Interlocked.Increment(ref _pushAcked);
         System.Threading.Interlocked.Exchange(ref _lastAckAt, DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond);
+    }
+
+    /// <summary>发脚本。默认无回调重载（2026-11-29 回调瘦身，为何见 PushIfDue 头注）；withAck=true 走带回调通道。</summary>
+    private static void Exec(Vuplex.WebView.IWebView web, string js, bool withAck = false)
+    {
+        if (withAck) web.ExecuteJavaScript(js, PushAckCallback);
+        else web.ExecuteJavaScript(js);
     }
 
     // ---- v1.8.8 滚动条诊断（一次性：首个 rail 场景开到后量测并记一行日志，防盲改） ----
@@ -559,10 +567,15 @@ internal static class RailUi
     /// store 恒空=「全界面排序钮不见/柜区布局残留」断流根因）；JS 接收端健康（CDP 直注假包
     /// 当场生效）。= 本机 Vuplex/Il2Cpp 组合下**单参重载静默丢弃**（bootstrap 早期窗口偶达
     /// =会话时好时坏的假象来源）。修=统一带回调（回调体空转，红线1 不碰数据）。
+    /// 【2026-11-29 回调瘦身：上述「必须带回调」退役】带回调重载（type 16）在浏览器进程里要登记进
+    /// 一张无锁请求表（管道读线程插、UI 线程删），高频请求并发增删会把红黑树改坏成环 → 两线程
+    /// 死循环 → 游戏卡死（实机栈取证）；无回调（type 15）读线程直接执行、不进表。当年「单参零达」
+    /// 八追终案已归为非法 JSON 的衍生误判（docs-cerail-outage-playbook §1）。送达确认改由探针搭车
+    /// 回读页面已 commit 的分片 pid；连续未确认由 PushWatchdog 告警 + ForceRepublish，不切通道。
     /// </summary>
     /// <summary>入库任务进度小包（方案 A 交互终案）：几十字节直推 __CERAIL__.storeProg
-    /// （Root 文档模态进度弹窗的更新口）。必须走带回调重载（v1.8.10 铁证：单参无回调
-    /// ExecuteJavaScript 本机静默丢弃——_pushAckCb 复用同纪律）；~12 次/s（DriveStoreTask
+    /// （Root 文档模态进度弹窗的更新口）。无回调（2026-11-29 回调瘦身：丢了只少刷一拍进度条）；
+    /// ~12 次/s（DriveStoreTask
     /// 每 5 帧）+完成时 100% 一次。WebView 不在场=静默跳过（进度条缺席无害，任务照常）。</summary>
     internal static void PushStoreProg(int done, int total)
     {
@@ -570,10 +583,7 @@ internal static class RailUi
         {
             var web = GetWebView();
             if (web == null) return;
-            if (_pushAckCb == null)
-                _pushAckCb = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
-                    new Action<string>(PushAck));
-            web.ExecuteJavaScript("window.__CERAIL__&&__CERAIL__.storeProg(" + done + "," + total + ")", _pushAckCb);
+            Exec(web, "window.__CERAIL__&&__CERAIL__.storeProg(" + done + "," + total + ")");
         }
         catch { }
     }
@@ -619,10 +629,6 @@ internal static class RailUi
             return -1;
         }
 
-        if (_pushAckCb == null)
-            _pushAckCb = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
-                new Action<string>(PushAck)); // 命名方法（与 _drainCb 同款模式；空回调只走「带回调」可达通道）
-
         /* v1.8.10 八追分片（九点修订：pid 寻址乱序免疫）：大契约（>7.5KB）拆片走
            __CERAIL__.pushChunk 微包通道——大包 ExecuteJavaScript 概率性丢弃而微包恒达
            （六追 CDP 实证 + 2026-11-05 复发会话 20 分钟断流）。每片独立小表达式（原文子串
@@ -631,20 +637,20 @@ internal static class RailUi
            初版按序假设的重组必炸=八追部署版断流假象的根因），JS 按 pid 丢弃旧包迟到片、
            计数齐片才 commit，任意乱序/重复/迟到幂等安全。小包维持直推零开销。 */
         const int Chunk = 7500;
-        System.Threading.Interlocked.Increment(ref _pushSent);
         if (json.Length <= Chunk)
         {
-            web.ExecuteJavaScript("window.__CERAIL__&&window.__CERAIL__.setData(" + json + ")", _pushAckCb);
+            Exec(web, "window.__CERAIL__&&window.__CERAIL__.setData(" + json + ")");
         }
         else
         {
             long pid = System.Threading.Interlocked.Increment(ref _pushPid);
+            System.Threading.Interlocked.Increment(ref _pushSent); // 分片包入送达账本（探针按 pid 确认；小包无 pid 不入账）
             int total = (json.Length + Chunk - 1) / Chunk;
             for (int i = 0; i < total; i++)
             {
                 int take = Math.Min(Chunk, json.Length - i * Chunk);
-                web.ExecuteJavaScript("window.__CERAIL__&&__CERAIL__.pushChunk(" + pid + "," + i + "," + total + ",\"" +
-                    EscapeJs(json.Substring(i * Chunk, take)) + "\")", _pushAckCb);
+                Exec(web, "window.__CERAIL__&&__CERAIL__.pushChunk(" + pid + "," + i + "," + total + ",\"" +
+                    EscapeJs(json.Substring(i * Chunk, take)) + "\")");
             }
         }
         _lastPage = page;
@@ -714,6 +720,8 @@ internal static class RailUi
     /// 命中=通道丢弃态（分片后单片 7.5KB，健康流缺口≈0~1）：限频 10s 告警一行 + ForceRepublish
     /// 维持重发压力（JS 心跳 ping 的重推环在「JS 假尸」态会停摆——看门狗是 C# 侧独立保底）。
     /// 缺口归零时记一行恢复（断流窗口长度由此可从日志读出）。
+    /// 2026-11-29 回调瘦身：推送无回调、无回执，缺口改由探针确认账本产生（PushIfDue 头注）——
+    /// 命中=无回调通道连续丢弃，只告警 + ForceRepublish，不切回带回调（作者裁定：回退意义不大）。
     /// </summary>
     private static void PushWatchdog()
     {
@@ -734,7 +742,7 @@ internal static class RailUi
         if (now - _lastWatchdogLog < 10) return;
         _lastWatchdogLog = now;
         CabinetEverywherePlugin.Log?.LogWarning(
-            $"[CERail] 推送回执缺口 {gap}（已发 {_pushSent}/回执 {_pushAcked}，距最近回执 {now - lastAck}s）——通道丢弃态疑似，ForceRepublish 维持重发");
+            $"[CERail] 推送送达缺口 {gap}（已发 {_pushSent}/确认 {_pushAcked}，距最近确认 {now - lastAck}s）——无回调通道疑似丢弃，ForceRepublish 维持重发");
         RailData.ForceRepublish();
     }
 
@@ -793,7 +801,7 @@ internal static class RailUi
     /// 旧案根因（实机刷屏实锤）：GetWebView() 每次属性访问都产生新的 interop 包装实例，
     /// ReferenceEquals(web,_lastWeb) 恒 false → 每 tick 复位探活态 → 每秒重注 86KB + 每次
     /// 确认回调 ForceRepublish（rev 暴涨 + 日志刷屏）。
-    /// 新案：废弃引用判等。每 tick 发一次轻探针 `window.__CERAIL__?1:0`（几十字节）；
+    /// 新案：废弃引用判等。每 tick 发一次轻探针（ProbeJs，几十字节，顺带回读页面已 commit 的分片 pid）；
     ///   · 回包 present 且未确认 → 确认存活 + ForceRepublish 一包（WebView 重建后 rev 未变
     ///     不重推的缺口由此补）；
     ///   · 回包 absent → _bootstrapLive=false（WebView 重建/页面重载探测）且 _probeState=1；
@@ -809,15 +817,22 @@ internal static class RailUi
                 _probeCb = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
                     new Action<string>(r =>
                     {
-                        if (r == "1")
+                        if (ParseProbe(r, out long pidSeen))
                         {
                             if (!_bootstrapLive)
                             {
                                 _bootstrapLive = true;
                                 _probeState = 0;
+                                _injTries = 0;
                                 RailData.ForceRepublish(); // T6 缺口修补：注入成功即强制重推（rev 未变也要推一包）
                                 TradeFx.OnWebViewRebuilt(); // TradeFx 同缺口（终审 I4）：JS 侧状态已清而 C# 门控仍命中→复位重推
                                 CabinetEverywherePlugin.Log?.LogInfo("[CERail] bootstrap 注入确认（__CERAIL__ 就绪）→ ForceRepublish");
+                            }
+                            // 送达账本搭车确认（2026-11-29 回调瘦身）：页面已 commit 最新分片包=该包及其之前全到达
+                            if (pidSeen > 0 && pidSeen == System.Threading.Interlocked.Read(ref _pushPid))
+                            {
+                                System.Threading.Interlocked.Exchange(ref _pushAcked, System.Threading.Interlocked.Read(ref _pushSent));
+                                System.Threading.Interlocked.Exchange(ref _lastAckAt, DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond);
                             }
                         }
                         else
@@ -826,22 +841,36 @@ internal static class RailUi
                             _probeState = 1;        // 明确 absent：许可下一 tick 注入一剂
                         }
                     }));
-            web.ExecuteJavaScript("(function(){try{return window.__CERAIL__?1:0}catch(e){return 0}})()", _probeCb);
+            web.ExecuteJavaScript(ProbeJs, _probeCb);
             if (_bootstrapLive) return;  // 已确认存活：本 tick 只做探针维护，零注入
             if (_probeState != 1) return; // 探针回包未到/未明确 absent：不盲目重注（等回包驱动态转移）
             _probeState = 0;
-            /* v1.8.10 十三批六追：注入同改带回调通道（单参重载静默丢弃——见 PushIfDue 注释；
-               早期窗口偶达造成的「有时能注入」假象与本轮实机铁证一致） */
-            if (_pushAckCb == null)
-                _pushAckCb = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
-                    new Action<string>(PushAck));
-            System.Threading.Interlocked.Increment(ref _pushSent); /* 八追：86KB 最大单包也入账本（看门狗覆盖注入丢弃） */
-            web.ExecuteJavaScript(BootstrapJs, _pushAckCb);
+            /* 2026-11-29 回调瘦身：首剂无回调；探针下一拍仍 absent 则下一剂退回带回调、如此交替
+               （86KB 幂等重注，无回调大包若真丢弃最坏退回旧行为）。带回调剂入账本，回执由 PushAck 计。 */
+            _injTries++;
+            bool withAck = (_injTries & 1) == 0;
+            if (withAck) System.Threading.Interlocked.Increment(ref _pushSent);
+            Exec(web, BootstrapJs, withAck);
         }
         catch (Exception e)
         {
             WarnOnce("bootstrap", "bootstrap 注入失败: " + e.Message);
         }
+    }
+
+    /// <summary>存活探针脚本：__CERAIL__ 在则回 "1:&lt;页面已 commit 的分片 pid&gt;"（无=0），不在/异常回 "0"。</summary>
+    private const string ProbeJs = "(function(){try{var c=window.__CERAIL__;return c?('1:'+(c._pcDone||0)):'0'}catch(e){return '0'}})()";
+
+    /// <summary>探针回包解析（ProbeJs 契约）：存活返回 true 并给出页面已 commit 的 pid（无=0）。</summary>
+    private static bool ParseProbe(string r, out long pid)
+    {
+        pid = 0;
+        if (string.IsNullOrEmpty(r)) return false;
+        r = r.Trim().Trim('"'); // 个别 Vuplex 版本对字符串返回值再包一层引号（RailCommands.Enqueue 同款保险）
+        if (r == "1") return true;
+        if (!r.StartsWith("1:", StringComparison.Ordinal)) return false;
+        long.TryParse(r.Substring(2), out pid);
+        return true;
     }
 
     /// <summary>

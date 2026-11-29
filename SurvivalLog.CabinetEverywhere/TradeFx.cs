@@ -123,8 +123,8 @@ internal static class TradeFx
     }
 
     /// 推送（批1 Task 3）：同串不推（幂等）；小包直推、>7.5KB 分块（自有 pid 空间
-    /// 起点 1e9 与 rail 序列隔离，乱序免疫协议同 RailUi.PushIfDue）；必须带回调重载
-    /// （RailUi.cs:401 单参静默丢弃实机铁证，自建空回调不喂 rail 看门狗账本——终审 I3）。
+    /// 起点 1e9 与 rail 序列隔离，乱序免疫协议同 RailUi.PushIfDue）。无回调重载（2026-11-29
+    /// 回调瘦身：带回调要登记浏览器进程的无锁请求表，见 RailUi.PushIfDue 头注；原空回调本就零用途）。
     private static void Publish(string json)
     {
         if (string.IsNullOrEmpty(json) || json == LastJson) return;
@@ -133,13 +133,10 @@ internal static class TradeFx
         if (web == null) return; // WebView 暂不可得：LastJson 已记，签名再变才重推（开窗沿必变）
         try
         {
-            if (_ack == null)
-                _ack = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(new Action<string>(AckNoop));
             const int Chunk = 7500;
             if (json.Length <= Chunk)
             {
-                web.ExecuteJavaScript("window.__CERAIL_TRADEFX__&&window.__CERAIL_TRADEFX__(" + json + ")",
-                    _ack);
+                web.ExecuteJavaScript("window.__CERAIL_TRADEFX__&&window.__CERAIL_TRADEFX__(" + json + ")");
             }
             else
             {
@@ -149,15 +146,13 @@ internal static class TradeFx
                 {
                     int take = Math.Min(Chunk, json.Length - i * Chunk);
                     web.ExecuteJavaScript("window.__CERAIL_TRADEFX__&&window.__CERAIL_TRADEFX_CHUNK__(" + pid + "," + i + "," + total + ",\"" +
-                        RailUi.EscapeJs(json.Substring(i * Chunk, take)) + "\")", _ack);
+                        RailUi.EscapeJs(json.Substring(i * Chunk, take)) + "\")");
                 }
             }
         }
         catch (Exception e) { WarnOnce("push failed: " + e.Message); }
     }
     private static long _chunkPid = 1_000_000_000;
-    private static Il2CppSystem.Action<string> _ack;
-    private static void AckNoop(string s) { } // 纯空转：只为走「带回调」可达通道（红线1 不碰数据）
 
     // ================= 模型构建（四模式） =================
 
