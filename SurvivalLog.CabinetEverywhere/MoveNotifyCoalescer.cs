@@ -327,8 +327,7 @@ internal static class MoveNotifyCoalescer
         if (--_depth > 0) return; // 嵌套批：内层退出不开闸
 
         // 归零：补发——每对 (from,to) 走官方整包同步（此刻 Active=false，3031 畅通）；
-        // 吞过通知但无 (from,to)（丢弃/批量拾取窗）→ 空对兜底：官方整刷动作一次（3027 请求版，
-        // 与 RefreshAllBagViews 幂等全刷同效——按 ItemManager 权威数据重建全部背包视图）
+        // 吞过通知但无 (from,to)（丢弃/批量拾取窗）→ 空对兜底：对目标包发一次自环整包同步
         var im = RailData.ItemMgr();
         int flushed = 0;
         var swallowedAny = _swallowAdd > 0 || _swallowDel > 0 || _swallowSync > 0 || _swallowRefresh > 0;
@@ -345,14 +344,18 @@ internal static class MoveNotifyCoalescer
         {
             // 空对兜底（V1.3 升级）：3002/3005 被吞=Redux Data 层无增量——仅刷视图不够（丢弃实测
             // 显示不更新）。对背包 owner 发 (bag,bag) 自环 SyncBothBags=官方 3031 整包→Data 层
-            // 权威追平（OnSyncBagItems→Ac_Item_SyncBagItems→Redux 整包替换），再整刷一次视图。
+            // 权威追平（OnSyncBagItems→Ac_Item_SyncBagItems→Redux 整包替换）。
             // 拾入指定包窗改对其目标包发自环：目标=柜子时同步背包无效，柜子界面要再动一件才现形。
+            // 不再补发 Ac_Item_RefreshAllBagViews（2026-11-29 实机探针）：它会把背包页整侧白重建一遍
+            // （当时连带重跑预览 ≈800ms），而官方 3027 处理器本身不碰背包界面。
             try
             {
                 long bag = _pickToOwner > 0 ? _pickToOwner : RailData.BagOwner();
-                if (bag > 0 && im != null) im.SyncBothBags(bag, bag);
-                GameCore.HotUpdate.ReduxUI.Ac_Item_RefreshAllBagViews.SendAction();
-                flushed = -1;
+                if (bag > 0 && im != null)
+                {
+                    im.SyncBothBags(bag, bag);
+                    flushed = -1;
+                }
             }
             catch (Exception e) { CabinetEverywherePlugin.Log.LogWarning("[CE.搬运合并] 空对兜底刷新失败: " + e.Message); }
         }
