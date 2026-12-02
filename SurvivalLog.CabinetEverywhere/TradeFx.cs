@@ -136,7 +136,7 @@ internal static class TradeFx
             const int Chunk = 7500;
             if (json.Length <= Chunk)
             {
-                web.ExecuteJavaScript("window.__CERAIL_TRADEFX__&&window.__CERAIL_TRADEFX__(" + json + ")");
+                web.ExecuteJavaScript("window.__CERAIL_TRADEFX__&&window.__CERAIL_TRADEFX__(" + json + ")", null);
             }
             else
             {
@@ -146,7 +146,7 @@ internal static class TradeFx
                 {
                     int take = Math.Min(Chunk, json.Length - i * Chunk);
                     web.ExecuteJavaScript("window.__CERAIL_TRADEFX__&&window.__CERAIL_TRADEFX_CHUNK__(" + pid + "," + i + "," + total + ",\"" +
-                        RailUi.EscapeJs(json.Substring(i * Chunk, take)) + "\")");
+                        RailUi.EscapeJs(json.Substring(i * Chunk, take)) + "\")", null);
                 }
             }
         }

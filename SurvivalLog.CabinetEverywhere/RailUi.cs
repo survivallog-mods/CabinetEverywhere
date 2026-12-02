@@ -60,7 +60,8 @@ internal static class RailUi
     // 2026-11-29 回调瘦身后改按「包」计：_pushSent=已发分片包数，_pushAcked=探针回读到页面已 commit
     // 的 pid 时对齐（见 InjectBootstrap）。Vuplex 回调线程不确定 → Interlocked。缺口=已发未确认。
     private static long _pushSent, _pushAcked;
-    private static int _injTries;      // bootstrap 注入剂次：奇数无回调、偶数退回带回调（探针仍 absent 才有下一剂）
+    private static int _injTries;
+    private static long _lastInjMs;
     private static long _pushPid; // 八追九点修订：分片推送实例号（单调递增，JS 按 pid 弃旧包迟到片）
     private static long _lastAckAt, _lastWatchdogLog; // 秒制（UtcNow.Ticks/1e7）
     private static bool _watchdogTripped;
@@ -70,11 +71,10 @@ internal static class RailUi
         System.Threading.Interlocked.Exchange(ref _lastAckAt, DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond);
     }
 
-    /// <summary>发脚本。默认无回调重载（2026-11-29 回调瘦身，为何见 PushIfDue 头注）；withAck=true 走带回调通道。</summary>
     private static void Exec(Vuplex.WebView.IWebView web, string js, bool withAck = false)
     {
         if (withAck) web.ExecuteJavaScript(js, PushAckCallback);
-        else web.ExecuteJavaScript(js);
+        else web.ExecuteJavaScript(js, null);
     }
 
     // ---- v1.8.8 滚动条诊断（一次性：首个 rail 场景开到后量测并记一行日志，防盲改） ----
@@ -531,9 +531,7 @@ internal static class RailUi
             // 门控①：无 rail 场景不推（清 _lastPage：重开场景时视为 page 变化必推一包）
             if (!RailData.AnyRailSceneActiveCached()) { _lastPage = null; return; }
 
-            // drain（T7）：取走 JS 命令队列——回调只解析入队（红线1），Pump 下周期消费；
-            // 积压 ≥ MaxQueued 抑流。回调创建一次复用（主帧赋值，无竞争）。
-            if (RailCommands.QueueDepth < RailCommands.MaxQueued)
+            if (!RailBridge.Installed && RailCommands.QueueDepth < RailCommands.MaxQueued)
             {
                 try
                 {
@@ -675,26 +673,7 @@ internal static class RailUi
         {
             if (!GameCore.HotUpdate.BaseSingleton<GameCore.HotUpdate.ReduxUI.ReduxUISystem>.IsInstanceCreated)
                 return;
-            // 帧级命令通道（五验收「右键加料 2s+」）：Pump 每帧执行（0.5s Tick 首位调用保留=点完
-            // 即关界面的存量命令兜底，双调用幂等）；drain 每帧下发（场景活跃时；回调入队后下一帧
-            // Pump 消化=端到端≈2 帧。原路径 drain@0.5s Tick + Pump@下轮 Tick=固定 0.5~1s 量化延迟）。
-            // drain() 空队列=微 JS 调用零成本（ping 通道实验实证小包恒达先例）
             RailCommands.Pump();
-            if (RailData.AnyRailSceneActiveCached() && RailCommands.QueueDepth < RailCommands.MaxQueued)
-            {
-                var webC = GetWebView();
-                if (webC != null)
-                {
-                    try
-                    {
-                        if (_drainCb == null)
-                            _drainCb = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
-                                new Action<string>(RailCommands.Enqueue));
-                        webC.ExecuteJavaScript("window.__CERAIL__&&window.__CERAIL__.drain()", _drainCb);
-                    }
-                    catch (Exception e) { WarnOnce("drain", "drain 回调通道不可用（命令暂不能下发）: " + e.Message); }
-                }
-            }
             if (!RailData.AnyRailSceneActiveCached()) return;
             RailGround.PollFastCount(); // 地面计数沿（丢弃/拾取/腐烂）→ 脏标记
             RailData.PollCtxFast();     // 页面态沿（活动页/双背包翻转/A 侧归属/架子 owner/背包 owner）
@@ -809,44 +788,72 @@ internal static class RailUi
     ///     探针先行保证 absent 判定可靠），随后回到探针等待；确认为止。
     /// 稳态（已确认）：每 tick 只剩一发探针，零注入零 ForceRepublish。
     /// </summary>
+    internal static void OnBootstrapReady()
+    {
+        if (!_bootstrapLive)
+        {
+            _bootstrapLive = true;
+            _probeState = 0;
+            _injTries = 0;
+            RailData.ForceRepublish();
+            TradeFx.OnWebViewRebuilt();
+            CabinetEverywherePlugin.Log?.LogInfo("[CERail] bootstrap 注入确认（__CERAIL__ 就绪）→ ForceRepublish");
+        }
+    }
+
+    internal static void OnRootReloaded()
+    {
+        if (_bootstrapLive)
+        {
+            _bootstrapLive = false;
+            _probeState = 0;
+            _lastInjMs = 0;
+            CabinetEverywherePlugin.Log?.LogInfo("[CERail] 检测到 Root 重载，复位待重注");
+        }
+    }
+
+    internal static void OnChunkAck(long pidSeen)
+    {
+        if (pidSeen > 0 && pidSeen == System.Threading.Interlocked.Read(ref _pushPid))
+        {
+            System.Threading.Interlocked.Exchange(ref _pushAcked, System.Threading.Interlocked.Read(ref _pushSent));
+            System.Threading.Interlocked.Exchange(ref _lastAckAt, DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond);
+        }
+    }
+
     private static void InjectBootstrap(Vuplex.WebView.IWebView web)
     {
         try
         {
+            if (RailBridge.Installed)
+            {
+                if (_bootstrapLive) return;
+                long nowMs = Environment.TickCount64;
+                if (nowMs - _lastInjMs < 1000 && _lastInjMs != 0) return;
+                _lastInjMs = nowMs;
+                Exec(web, BootstrapJs);
+                return;
+            }
+
             if (_probeCb == null)
                 _probeCb = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
                     new Action<string>(r =>
                     {
                         if (ParseProbe(r, out long pidSeen))
                         {
-                            if (!_bootstrapLive)
-                            {
-                                _bootstrapLive = true;
-                                _probeState = 0;
-                                _injTries = 0;
-                                RailData.ForceRepublish(); // T6 缺口修补：注入成功即强制重推（rev 未变也要推一包）
-                                TradeFx.OnWebViewRebuilt(); // TradeFx 同缺口（终审 I4）：JS 侧状态已清而 C# 门控仍命中→复位重推
-                                CabinetEverywherePlugin.Log?.LogInfo("[CERail] bootstrap 注入确认（__CERAIL__ 就绪）→ ForceRepublish");
-                            }
-                            // 送达账本搭车确认（2026-11-29 回调瘦身）：页面已 commit 最新分片包=该包及其之前全到达
-                            if (pidSeen > 0 && pidSeen == System.Threading.Interlocked.Read(ref _pushPid))
-                            {
-                                System.Threading.Interlocked.Exchange(ref _pushAcked, System.Threading.Interlocked.Read(ref _pushSent));
-                                System.Threading.Interlocked.Exchange(ref _lastAckAt, DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond);
-                            }
+                            OnBootstrapReady();
+                            OnChunkAck(pidSeen);
                         }
                         else
                         {
-                            _bootstrapLive = false; // WebView 重建/页面重载：复位待重注
-                            _probeState = 1;        // 明确 absent：许可下一 tick 注入一剂
+                            _bootstrapLive = false;
+                            _probeState = 1;
                         }
                     }));
             web.ExecuteJavaScript(ProbeJs, _probeCb);
-            if (_bootstrapLive) return;  // 已确认存活：本 tick 只做探针维护，零注入
-            if (_probeState != 1) return; // 探针回包未到/未明确 absent：不盲目重注（等回包驱动态转移）
+            if (_bootstrapLive) return;
+            if (_probeState != 1) return;
             _probeState = 0;
-            /* 2026-11-29 回调瘦身：首剂无回调；探针下一拍仍 absent 则下一剂退回带回调、如此交替
-               （86KB 幂等重注，无回调大包若真丢弃最坏退回旧行为）。带回调剂入账本，回执由 PushAck 计。 */
             _injTries++;
             bool withAck = (_injTries & 1) == 0;
             if (withAck) System.Threading.Interlocked.Increment(ref _pushSent);
@@ -886,8 +893,10 @@ internal static class RailUi
     {
         string js = ReadResource("SurvivalLog.CabinetEverywhere.railui.page.js");
         string css = ReadResource("SurvivalLog.CabinetEverywhere.railui.css");
-        return "window.__CERAIL__||(function(){" + js + "\n" +
-               "window.__CERAIL_CSS__=\"" + EscapeJs(css) + "\";" +
+        string head = RailBridge.Installed ? "window.__CERAIL_PUSH__=1;\n" : "";
+        string tail = RailBridge.Installed ? "\nwindow.__CERAIL__&&window.__CERAIL__._notifyReady&&window.__CERAIL__._notifyReady();" : "";
+        return "(function(){" + head + "if(!window.__CERAIL__){" + js + "\n" +
+               "window.__CERAIL_CSS__=\"" + EscapeJs(css) + "\";}" + tail +
                "})()";
     }
 
@@ -963,11 +972,11 @@ internal static class RailUi
             try
             {
                 bool k = _gkLayer.IsKeyboardEnabled;
-                if (k != _gkSeen || _gkSeenN < 6)
+                if (k != _gkSeen && _gkSeenN < 6)
                 {
-                    if (k != _gkSeen) _gkSeenN++;
+                    _gkSeenN++;
                     _gkSeen = k;
-                    CabinetEverywherePlugin.Log.LogInfo("[CERail] glist 键盘标志位采样=" + k + (_gkSeenN <= 6 ? " (#" + _gkSeenN + ")" : ""));
+                    CabinetEverywherePlugin.Log.LogInfo("[CERail] glist 键盘标志位采样=" + k + " (#" + _gkSeenN + ")");
                 }
             }
             catch { }

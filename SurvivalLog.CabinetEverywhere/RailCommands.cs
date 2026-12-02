@@ -135,6 +135,27 @@ internal static class RailCommands
         }
     }
 
+    internal static void EnqueueOne(string jsonObject)
+    {
+        if (string.IsNullOrEmpty(jsonObject) || Pending.Count >= MaxQueued) return;
+        try
+        {
+            var parsed = RailJson.Parse(jsonObject);
+            if (parsed is not Dictionary<string, object> o)
+            {
+                WarnOnce("pushshape", "主动推送命令非对象，丢弃");
+                return;
+            }
+            var c = ToCmd(o);
+            if (c == null) { WarnOnce("cmdshape", "命令缺 op/类型不符，丢弃"); return; }
+            Pending.Enqueue(c);
+        }
+        catch (Exception e)
+        {
+            WarnOnce("pushparse", "主动推送命令 JSON 解析失败，丢弃: " + e.Message);
+        }
+    }
+
     /// <summary>契约对象 → Cmd；缺 op 或类型不符返回 null（调用方丢弃该条）。</summary>
     private static Cmd ToCmd(Dictionary<string, object> o)
     {
@@ -194,7 +215,8 @@ internal static class RailCommands
             {
                 try { Execute(c); }
                 catch (Exception e) { WarnOnce("exec:" + c.Op, "命令 " + c.Op + " 执行异常: " + e.Message); }
-                mutated |= c.Op != "rename" && c.Op != "setTags" && c.Op != "rackOpen" && c.Op != "pinOrder" && c.Op != "setFilter"; // 物品变更类（Bug3 刷新判定；pinOrder=纯序变更走 TabInjector Repush；setFilter=选中落库走 TabGate/Pruner 下轮对账）
+                mutated |= c.Op != "rename" && c.Op != "setTags" && c.Op != "rackOpen" && c.Op != "pinOrder" && c.Op != "setFilter"
+                    && c.Op != "ping" && c.Op != "detail" && c.Op != "idetail" && c.Op != "storeAbort";
                 executed++;
             }
             if (executed > 0)
@@ -501,7 +523,7 @@ internal static class RailCommands
         {
             var web = RailUi.ActiveWebView;
             if (web == null) return;
-            web.ExecuteJavaScript("(window.__CERAIL__&&__CERAIL__.state)?__CERAIL__._pp(1):0", RailUi.PushAckCallback);
+            web.ExecuteJavaScript("(window.__CERAIL__&&__CERAIL__.state)?__CERAIL__._pp(1):0", null);
             long now = DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond;
             if (now - _pingLastLog >= 30)
             {

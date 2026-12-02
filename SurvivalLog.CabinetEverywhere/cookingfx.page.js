@@ -93,11 +93,27 @@
     return g ? '<span class="cefx-glyph">' + g + '</span>' : DIM_ICON[i];
   }
 
+  function notifyReady() {
+    if (!window.__CERAIL_PUSH__) return;
+    try {
+      if (window.vuplex && typeof window.vuplex.postMessage === 'function') {
+        window.vuplex.postMessage('__CERAIL__:cefx');
+        return;
+      }
+      if (typeof window.addEventListener === 'function') {
+        window.addEventListener('vuplexready', function () {
+          try { if (window.vuplex && window.vuplex.postMessage) window.vuplex.postMessage('__CERAIL__:cefx'); } catch (e) { }
+        }, { once: true });
+      }
+    } catch (e) { }
+  }
+
   window.__CEFX__ = {
     setRecipes: function (json) { recipes = typeof json === 'string' ? JSON.parse(json) : json; renderChips(); applySort(); },
     setPred: function (json) { predPack = typeof json === 'string' ? JSON.parse(json) : json; renderPred(); },
     setIcons: function (json) { iconPack = typeof json === 'string' ? JSON.parse(json) : json; renderPred(); renderSortVals(); },
-    setSort: function (dim) { sortDim = dim; renderChips(); applySort(); }
+    setSort: function (dim) { sortDim = dim; renderChips(); applySort(); },
+    _notifyReady: notifyReady
   };
 
   /* ---- CSS 自足注入（贴官方暖金暗色调）---- */

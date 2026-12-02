@@ -565,7 +565,7 @@ internal static class TabGate
             var web = RailUi.GetWebView();
             if (web == null) return;
             // rev 前置（payload 首段即 rev，避免拼串错位）：rev 变化保证 rail 侧消费一次
-            web.ExecuteJavaScript("window.__CERAIL_TABS__=" + payload);
+            web.ExecuteJavaScript("window.__CERAIL_TABS__=" + payload, null);
         }
         catch (Exception e) { WarnOnce("dronehub:bridge", "页签渲染桥推送失败: " + e.Message); }
     }

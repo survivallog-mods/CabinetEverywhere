@@ -26,8 +26,9 @@ internal static class CookingFx
 
     // ---- 探活状态机（TagFilter 同款语义；不做 WebView 引用判等，重建检测纯靠探针回包）----
     private static bool _alive;
-    private static int _probeState;      // 0=等回包/未知 1=最近一探明确 absent（许可注入一剂）
-    private static int _injTries;        // 注入剂次：奇数无回调、偶数退回带回调（RailUi.InjectBootstrap 同款，2026-11-29 回调瘦身）
+    private static int _probeState;
+    private static int _injTries;
+    private static long _lastInjMs;
     private static Il2CppSystem.Action<string> _probeCb, _ackCb;
     private static bool _tablePushed;     // 静态表本 WebView 生命周期已推（JS 侧随重建清空，alive 沿补推）
     private static string _lastIcons;     // 同串免重推（成功一次即缓存；重建沿复位——I2①）
@@ -42,7 +43,30 @@ internal static class CookingFx
         using var s = asm.GetManifestResourceStream("SurvivalLog.CabinetEverywhere.cookingfx.page.js");
         if (s == null) { WarnOnce("res", "内嵌资源 cookingfx.page.js 缺失"); return ""; }
         using var r = new StreamReader(s, Encoding.UTF8);
-        return r.ReadToEnd();
+        var raw = r.ReadToEnd();
+        if (!RailBridge.Installed) return raw;
+        return "(function(){window.__CERAIL_PUSH__=1;\n" + raw + "\nwindow.__CEFX__&&window.__CEFX__._notifyReady&&window.__CEFX__._notifyReady();})()";
+    }
+
+    internal static void OnBootstrapReady()
+    {
+        if (!_alive)
+        {
+            _alive = true;
+            _probeState = 0;
+            _injTries = 0;
+            _tablePushed = false;
+        }
+    }
+
+    internal static void OnRootReloaded()
+    {
+        _alive = false;
+        _tablePushed = false;
+        _probeState = 0;
+        _lastInjMs = 0;
+        _lastIcons = null;
+        _lastPred = null;
     }
 
     private static bool _refreshEvent; // 官方刷新沿（CookingFxRefreshHook postfix 置位）
@@ -80,21 +104,26 @@ internal static class CookingFx
             var web = RailUi.GetWebView();
             if (web == null) return;
 
+            if (RailBridge.Installed)
+            {
+                if (_alive)
+                {
+                    PushLivePacks(web);
+                    return;
+                }
+                long nowMs = Environment.TickCount64;
+                if (nowMs - _lastInjMs < 1000 && _lastInjMs != 0) return;
+                _lastInjMs = nowMs;
+                web.ExecuteJavaScript(BootstrapJs, null);
+                return;
+            }
+
             if (_probeCb == null)
                 _probeCb = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
                     new Action<string>(r =>
                     {
-                        if (r == "1")
-                        {
-                            if (!_alive) { _alive = true; _probeState = 0; _injTries = 0; _tablePushed = false; } // 注入成功沿：补推一包
-                        }
-                        else
-                        {
-                            // WebView 重建/重载：复位待重注。幂等闸一并清（终审 I2①：JS 侧数据随重建归零，
-                            // 同串免推会让区间/字形包整个新生命周期漏推）
-                            _alive = false; _tablePushed = false; _probeState = 1;
-                            _lastIcons = null; _lastPred = null;
-                        }
+                        if (r == "1") OnBootstrapReady();
+                        else { OnRootReloaded(); _probeState = 1; }
                     }));
             if (_ackCb == null)
                 _ackCb = Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(
@@ -102,39 +131,42 @@ internal static class CookingFx
             web.ExecuteJavaScript("(function(){try{return window.__CEFX__?1:0}catch(e){return 0}})()", _probeCb);
             if (_alive)
             {
-                if (!_tablePushed)
-                {
-                    var table = TryBuildTable();
-                    if (table != null && Push(web, "setRecipes", table))
-                    {
-                        _tablePushed = true; // 构建失败/推送异常均不置位，下周期重试（终审 I2③）
-                        CabinetEverywherePlugin.Log.LogInfo("[CookingFx] 静态表已推（" + table.Length / 1024 + "KB）");
-                    }
-                }
-                // 图标包：成功一次即缓存推送（内容恒定）；未就绪每周期重试（终审 I2②：HUD 晚就绪不永久回退）
-                if (_lastIcons == null)
-                {
-                    var icons = TryBuildIconPack();
-                    if (icons != null && icons != "{}" && Push(web, "setIcons", icons))
-                    {
-                        _lastIcons = icons;
-                        CabinetEverywherePlugin.Log.LogInfo("[CookingFx] 官方字形包已推 " + icons);
-                    }
-                }
-                PollPred(web); // 批2 动态侧
+                PushLivePacks(web);
                 return;
             }
             if (_probeState != 1) return;
             _probeState = 0;
-            /* 2026-11-29 回调瘦身：首剂无回调，探针仍 absent 则下一剂退回带回调、如此交替（RailUi.InjectBootstrap 同款） */
             _injTries++;
             if ((_injTries & 1) == 0) web.ExecuteJavaScript(BootstrapJs, _ackCb);
-            else web.ExecuteJavaScript(BootstrapJs);
+            else web.ExecuteJavaScript(BootstrapJs, null);
         }
         catch (Exception e)
         {
             WarnOnce("poll", "通道轮询异常: " + e.Message);
         }
+    }
+
+    private static void PushLivePacks(Vuplex.WebView.IWebView web)
+    {
+        if (!_tablePushed)
+        {
+            var table = TryBuildTable();
+            if (table != null && Push(web, "setRecipes", table))
+            {
+                _tablePushed = true;
+                CabinetEverywherePlugin.Log.LogInfo("[CookingFx] 静态表已推（" + table.Length / 1024 + "KB）");
+            }
+        }
+        if (_lastIcons == null)
+        {
+            var icons = TryBuildIconPack();
+            if (icons != null && icons != "{}" && Push(web, "setIcons", icons))
+            {
+                _lastIcons = icons;
+                CabinetEverywherePlugin.Log.LogInfo("[CookingFx] 官方字形包已推 " + icons);
+            }
+        }
+        PollPred(web);
     }
 
     // ---- 批2：这一锅区间包（WorkbenchItems 计数 + PredictionListJson → BuildPredEntryJson）----
@@ -382,7 +414,7 @@ internal static class CookingFx
         try
         {
             var literal = json.Replace("\\", "\\\\").Replace("'", "\\'");
-            web.ExecuteJavaScript("window.__CEFX__&&window.__CEFX__." + entry + "('" + literal + "')");
+            web.ExecuteJavaScript("window.__CEFX__&&window.__CEFX__." + entry + "('" + literal + "')", null);
             return true;
         }
         catch (Exception e)

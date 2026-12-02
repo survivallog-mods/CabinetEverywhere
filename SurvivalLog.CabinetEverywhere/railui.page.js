@@ -853,9 +853,37 @@
   /* ================= T5 命令排队（cmd 契约冻结，见文件头） =================
      转移类数据层函数（原型 takeEntries/putEntries/tidyById/storeAll）不搬：UI 一律
      cmdOut 入队，C# drain 取走执行后推新契约包，setData 到达自然重渲染（无乐观刷新）。 */
+  var _vpQ = [], _vpHooked = false;
+  function postVuplex(msg) {
+    if (!window.__CERAIL_PUSH__) return false;
+    try {
+      if (window.vuplex && typeof window.vuplex.postMessage === 'function') {
+        window.vuplex.postMessage(msg);
+        return true;
+      }
+      if (typeof window.addEventListener === 'function') {
+        if (_vpQ.length >= 64) _vpQ.shift();
+        _vpQ.push(msg);
+        if (!_vpHooked) {
+          _vpHooked = true;
+          window.addEventListener('vuplexready', function () {
+            var q = _vpQ; _vpQ = []; _vpHooked = false;
+            try {
+              if (window.vuplex && typeof window.vuplex.postMessage === 'function') {
+                for (var i = 0; i < q.length; i++) window.vuplex.postMessage(q[i]);
+              }
+            } catch (e) { }
+          }, { once: true });
+        }
+        return true;
+      }
+    } catch (e) { }
+    return false;
+  }
   function cmd(op, payload) {
     var entry = { op: op };
     if (payload) for (var k in payload) entry[k] = payload[k]; /* 平铺：drain 项 = {op,...payload}，与契约行同形 */
+    if (postVuplex('__CERAIL__:cmd:' + JSON.stringify(entry))) return;
     CMDQ.push(entry);
   }
   /* 内部统一出口：走 window.__CERAIL__.cmd 属性调用（而非闭包内 cmd 直调），
@@ -865,7 +893,7 @@
     /* Bug3 v1.8.2.3：物品变更类命令发出后，官方格需官方重绑才重渲染——BackpackUI 页的
        C# 侧 RefreshBag 带参不可直调，此处对当前 owner 重发 SWITCH_BAG（官方重绑=同效刷新；
        600ms=命令泵 0.5s 周期后落点）。其余 12 页走 C# RefreshActivePage（无参官方动作）。 */
-    if (op !== 'rename' && op !== 'setTags' && op !== 'rackOpen' && op !== 'pinOrder' && op !== 'setFilter' && op !== 'basketPut' && store.ctx && store.ctx.page === 'BackpackUI') {
+    if (op !== 'rename' && op !== 'setTags' && op !== 'rackOpen' && op !== 'pinOrder' && op !== 'setFilter' && op !== 'basketPut' && op !== 'ping' && op !== 'detail' && op !== 'idetail' && op !== 'storeAbort' && store.ctx && store.ctx.page === 'BackpackUI') {
       setTimeout(function () { try { forgeSwitchTo(st.currentId); } catch (e) { } }, 600);
     }
   }
@@ -4796,7 +4824,12 @@
   try {
     setInterval(function () {
       try {
-        if (!el.rail) return; /* 心跳门=rail 在位（bagtabs 页 glist 恒开后也装 rail 壳，FG.active 门已随 srfg 删除）——首包丢弃自愈（终审 Important3） */
+        if (!el.rail || !el.rail.isConnected) return;
+        var rw = el.rail.ownerDocument && el.rail.ownerDocument.defaultView;
+        if (!rw) return;
+        var rfe = null;
+        try { rfe = rw.frameElement; } catch (e0) { }
+        if (rfe && (!rfe.isConnected || rfe.style.display === 'none')) return;
         var now = Date.now();
         /* 2026-11-16 实机 13:39 实证补位：ctx 是**别页**的（开页沿推送丢失/空契约被弃后残留
            上一页 ctx）同样算饥饿——非 null 陈旧 ctx 原判据静音 26s+（Trade 首开三按钮失显）。
@@ -6571,9 +6604,10 @@
       if (this._pcFill < total) return;              /* 有洞不 commit：等齐（丢片由新 pid 重推） */
       var joined = this._pcBuf.join('');
       this._pcBuf = null;
-      try { var pkt = JSON.parse(joined); this._pcDone = pid; setData(pkt); } /* 齐片且合法=送达（渲染异常不算丢包，故先记后渲染） */
+      try { var pkt = JSON.parse(joined); this._pcDone = pid; postVuplex('__CERAIL__:ack:' + pid); setData(pkt); } /* 齐片且合法=送达（渲染异常不算丢包，故先记后渲染） */
       catch (e) { try { console.warn('[CERail] 分片重组失败（齐片仍解析失败——契约非严格 JSON？）', e && (e.message || e)); } catch (e2) { } }
     },
+    _notifyReady: function () { postVuplex('__CERAIL__:ready'); },
     ver: 1,
     /* C# rev 门控直推数据契约 v4 JSON（存入 store 并触发渲染） */
     setData: setData,

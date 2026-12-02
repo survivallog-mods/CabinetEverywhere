@@ -206,6 +206,8 @@ public sealed class CabinetEverywherePlugin : BasePlugin
         //（白名单本会话从未注入，无需移除；运行中关闭由 AccessTicker 首行门处理）
         if (!Enabled.Value) return;
 
+        RailBridge.Install();
+
         if (!ClassInjector.IsTypeRegisteredInIl2Cpp<AccessTicker>())
             ClassInjector.RegisterTypeInIl2Cpp<AccessTicker>();
         var go = new GameObject("CabinetEverywhere.Ticker");
@@ -213,7 +215,8 @@ public sealed class CabinetEverywherePlugin : BasePlugin
         go.AddComponent<AccessTicker>();
         Log.LogInfo("[CabinetEverywhere] loaded：白名单注入=" + EnableCraftSource.Value +
                     "，页签注入=烹饪(" + EnableCooking.Value + ")，glist 六页恒开（鼠/酿/染/暖炉/发电机/篮子）");
-        Log.LogInfo("[CERail] 回调瘦身：推送/注入/进度走无回调，送达由探针确认，看门狗只告警");
+        Log.LogInfo("[CERail] 通道模式：推送/注入/进度走双参无回调 (js, null)，JS→C# " +
+                    (RailBridge.Installed ? "走 vuplex.postMessage 主动通知（零轮询）" : "降级回 0.5s 轮询"));
         SurvivalLog.ModShared.WelcomeTip.Install(Log);
 
         // 袋刷新帧尾合并（一次做一次算）：默认行为
