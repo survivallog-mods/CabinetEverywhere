@@ -4961,6 +4961,25 @@
     for (var i = 0; i < pal.length; i++) if (String(pal[i][0]) === String(dyeId)) return pal[i][2] || '';
     return '';
   }
+  function glistPigEntries(r, sel) {
+    if (!r || !r.pig) return [];
+    var pal = (store.ctx && store.ctx.dyePal) || [], ord = {};
+    for (var i = 0; i < pal.length; i++) ord[String(pal[i][0])] = i;
+    var selK = sel != null ? String(sel) : '';
+    var list = [];
+    for (var did in r.pig) {
+      var v = r.pig[did] | 0;
+      if (v <= 0) continue;
+      list.push({ id: did, v: v, hex: glistDyeHex(did) || '#fff', on: selK !== '' && String(did) === selK });
+    }
+    list.sort(function (a, b) {
+      if (a.on !== b.on) return a.on ? -1 : 1;
+      if (b.v !== a.v) return b.v - a.v;
+      var oa = ord[a.id] != null ? ord[a.id] : 999, ob = ord[b.id] != null ? ord[b.id] : 999;
+      return oa - ob || (Number(a.id) - Number(b.id));
+    });
+    return list;
+  }
   var GL_MEMO = { rev: -1, page: '', out: {} }; /* 终审 M5：聚合按 (rev,page) 记忆——巡帧/观察器/悬停多次调用免重算（渲染签名守卫外的算力面） */
   function glistSigOf(r) { /* 随机词条签名=契约行尾 attrSig（**原始 InstanceVD**，C# RailData v1.9.0 三追）——
      剥使用次数/滋养/保鲜一切瞬态：s 值乘了 UseTimes（随吃递减）当键=吃一口裂一行；无实例掷值
@@ -5270,7 +5289,17 @@
       if (sc != null) lines.push('救助贡献：+' + sc + '（' + glistAidLabel(bkt, r) + (r.uses != null && r.uses > 0 ? ' · 剩余 ' + r.uses + '/' + r.usesMax : '') + '）');
       if (bkt && bkt.forbid && bkt.forbid.indexOf(r.cfg) >= 0) lines.push('篮子不收这件');
     }
-    else if (GLIST[f.key].badge === 'pig') { lines.push('颜色：' + glistDyeName(r.colorId)); lines.push('色素值（主色）：' + r.mainPts); }
+    else if (GLIST[f.key].badge === 'pig') {
+      var pe = glistPigEntries(r, GLCLR[f.key]);
+      if (pe.length) {
+        var ps = [];
+        for (var pi = 0; pi < pe.length; pi++) ps.push(glistDyeName(pe[pi].id) + ' ' + pe[pi].v);
+        lines.push('可提取色素：' + ps.join(' · '));
+      } else {
+        lines.push('颜色：' + glistDyeName(r.colorId));
+        lines.push('色素值：' + r.mainPts);
+      }
+    }
     /* rat-brew（spec §5.4）：品质文字只进悬停/详情（角标上禁文字=作者令）；brew 两行、sat 单行 */
     else if (GLIST[f.key].badge === 'sat') { lines.push('饱腹度：' + r.s1); } /* v2.2.5 直读 s1：猎物行无 badge（角标不画但悬停可看——猎物本身可食用） */
     else if (GLIST[f.key].badge === 'brew') { lines.push('饱腹度：' + r.badge.v); lines.push('预估品质：' + GLB_TIER_TXT[(r.badge && r.badge.tier) || 0] + '（心态密度三档）'); }
@@ -5495,7 +5524,15 @@
       return '';
     }
     if (!r.badge) return '';
-    if (GLIST[key].badge === 'pig') return '<span class="srg-badge srg-pig" style="color:' + esc(r.badge.hex || '#fff') + '">' + dyeDropSvg(r.badge.hex || '#fff') + r.badge.v + '</span>';
+    if (GLIST[key].badge === 'pig') {
+      var pe = glistPigEntries(r, GLCLR[key]);
+      if (!pe.length) return '<span class="srg-badge srg-pig" style="color:' + esc(r.badge.hex || '#fff') + '">' + dyeDropSvg(r.badge.hex || '#fff') + r.badge.v + '</span>';
+      var out = '<span class="srg-pigs">';
+      for (var pi = 0; pi < pe.length; pi++) {
+        out += '<span class="srg-badge srg-pig' + (pe[pi].on ? ' on' : '') + '" style="color:' + esc(pe[pi].hex) + '">' + dyeDropSvg(pe[pi].hex) + pe[pi].v + '</span>';
+      }
+      return out + '</span>';
+    }
     /* rat-brew：rat=🍗 数值绿（FBCOLOR.sat 全 mod 饱腹惯例色）；brew=游戏三档酒精瓶实物图
        （ctx.brewIco[tier]，缺省=窗口期无图纯色）+档色壳（spec §4 定稿三色，饱和度调高一档） */
     if (GLIST[key].badge === 'sat') {
@@ -5647,8 +5684,9 @@
       src += (k ? ' · ' : '') + '<span' + (s[0] === 'bag' ? ' class="bag"' : '') + '>' + esc(s[1]) + '</span>×' + s[2];
     }
     if (r.srcs.length > 3) src += ' · <span class="more">等 ' + r.srcs.length + ' 处</span>';
+    var dotHex = (GLIST[f.key].badge === 'pig' && GLCLR[f.key] != null) ? (glistDyeHex(GLCLR[f.key]) || (r.badge && r.badge.hex)) : (r.badge && r.badge.hex);
     return '<div class="srg-ico' + (r.fuel ? ' is-fuel' : '') + '">' + (r.ico ? '<img src="' + esc(r.ico) + '" alt="" aria-hidden="true" draggable="false" style="width:26px;height:26px;object-fit:contain;pointer-events:none">' : '') + glistUsesHtml(r) + '</div>' +
-      '<div class="srg-main"><div class="srg-name">' + (r.colorId != null && r.badge && r.badge.hex ? '<i class="srg-cdot" style="background:' + esc(r.badge.hex) + '"></i>' : '') + esc(r.name) + '</div>' +
+      '<div class="srg-main"><div class="srg-name">' + (r.colorId != null && dotHex ? '<i class="srg-cdot" style="background:' + esc(dotHex) + '"></i>' : '') + esc(r.name) + '</div>' +
       '<div class="srg-src">' + src + '</div></div>' +
       '<div class="srg-right">' + glistBadgeHtml(f.key, r) + '<span class="srg-count">x' + r.total + '</span></div>';
   }
@@ -5662,9 +5700,13 @@
     var hiddenN = (store.ctx && store.ctx.glistHidden != null) ? store.ctx.glistHidden : a.hiddenCount;
     var q = (GLQ[f.key] || '').trim();
     var rows = a.rows;
-    /* 染料预设单选过滤（spec §5.3）：选中色=该色任一点数>0 即命中（主色非该色但含点数也入选） */
     if (GLIST[f.key].badge === 'pig' && GLCLR[f.key] != null) {
-      var cr = []; for (var ci = 0; ci < rows.length; ci++) if (rows[ci].pig && rows[ci].pig[String(GLCLR[f.key])] > 0) cr.push(rows[ci]);
+      var selK = String(GLCLR[f.key]);
+      var cr = [];
+      for (var ci = 0; ci < rows.length; ci++) if (rows[ci].pig && rows[ci].pig[selK] > 0) cr.push(rows[ci]);
+      cr.sort(function (x, y) {
+        return ((y.pig[selK] || 0) - (x.pig[selK] || 0)) || ((y.mainPts || 0) - (x.mainPts || 0)) || glistTie(x, y);
+      });
       rows = cr;
     }
     /* 篮子三态：类别单选过滤+排序（basket spec §5.2；置于搜索过滤前=先类别后搜索同染料序） */
