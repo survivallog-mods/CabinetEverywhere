@@ -451,6 +451,8 @@ internal sealed class AccessTicker : MonoBehaviour
                 CraftSourceInjector.RemoveAll();
         }
 
+        if (!full && !CabinetCatalog.NeedsRefresh()) return true;
+
         // 3) 统一容器扫描：单遍产出 AllContainers（全容器+标签，页签/筛选用）+ HomeInstances（柜子子集，
         //    直达注入用）；4) 容器行/背包容量元数据
         CabinetCatalog.RefreshHomeInstances();

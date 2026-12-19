@@ -2206,38 +2206,43 @@
     if (!target || target[marker]) return;
     try {
       var V = target.ownerDocument.defaultView.MutationObserver;
+      var timer = 0, running = false;
       target[marker] = new V(function (rs) {
+        if (running) return;
         if (syncPre) {
           try {
             for (var i = 0; i < rs.length; i++)
-              if (rs[i].addedNodes.length || rs[i].removedNodes.length) { syncPre(); break; }
+              if (rs[i].addedNodes.length || rs[i].removedNodes.length) {
+                running = true;
+                try { syncPre(); } finally { running = false; }
+                break;
+              }
           } catch (e) { }
         }
-        setTimeout(cb, 50);
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(function () {
+          timer = 0;
+          if (running) return;
+          running = true;
+          try { cb(); } finally { running = false; }
+        }, 50);
       });
       target[marker].observe(target, opts);
     } catch (e) { }
   }
-  /* 官方格重渲染跟随：观察自家 srGridHost（合法，非官方节点）——官方改格后先重抹显示层
-     排序（新格=真实态→重 join+重排，ProjectCook 自愈模式）再重算角标；
-     v1.8.4 缺陷#5 加宽同步——官方格 cols 异步回推变宽时壳重测跟随（防滚动条压末列）；
-     v1.8.4c 缺陷（柜子滚动条）——官方 createGridSizeLock 的 margin 填充跟清（unlockGridSize） */
   function ensureBadgeObserver() {
     watchGrid(el.srGridHost, '__srBadgeMO', { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] },
       function () {
-        /* Bug4 三段计时：整理后官方格首改=官方排序落地（首见盖戳，50ms 防抖粒度） */
         if (XFER && XFER.kind === 'tidy' && XFER.t0 && !XFER.tMO) XFER.tMO = Date.now();
-        /* 壳宽跟随前置（首开裁格批 2026-11-15）：syncRailWidth 原排链尾，链上任何一步
-           （unlock/dispApply/applyBadges）抛异常都会阻断本拍宽度自愈=壳冻旧宽裁格；前置
-           一份独立量测（官方 sizeLock margin 未清时 offset+margins 外沿宽同值，无序依赖） */
-        syncRailWidth();
-        unlockGridSize(); DISP.settling = false; dispApply(DISP); applyBadges(); syncRailWidth();
+        try { unlockGridSize(); } catch (e) { }
+        try { DISP.settling = false; dispApply(DISP); } catch (e) { }
+        try { applyBadges(); } catch (e) { }
+        try { syncRailWidth(); } catch (e) { }
       },
-      function () { /* 同步快路：物品增删/整格重建（切柜异列数）→ 官方序帧绘制前重抹排序；
-         壳宽跟随同帧前置（2026-11-19 作者报障「切页签格区闪」帧采样实锤：格先变宽、#srp 壳
-         宽晚 50ms 防抖拍跟上=肉眼闪；量测兼容官方 sizeLock margin 未清，先量→清 margin→再量） */
-        try { syncRailWidth(); unlockGridSize(); syncRailWidth(); } catch (e) { }
-        if (DISP.choice && DISP.choice !== 'official') dispApply(DISP);
+      function () {
+        try { unlockGridSize(); } catch (e) { }
+        try { syncRailWidth(); } catch (e) { }
+        try { if (DISP.choice && DISP.choice !== 'official') dispApply(DISP); } catch (e) { }
       });
   }
   /* v1.8.4c 作者缺陷「柜子滚动条」：官方 createGridSizeLock（webui-bag.js@1211）的
@@ -2440,8 +2445,14 @@
       var ro = null, mo = null;
       var w = scroller.ownerDocument && scroller.ownerDocument.defaultView;
       if (w) {
-        try { if (w.ResizeObserver) { ro = new w.ResizeObserver(debounced); ro.observe(scroller); } } catch (e) { }
-        try { if (w.MutationObserver) { mo = new w.MutationObserver(debounced); mo.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] }); } } catch (e) { }
+        try {
+          if (w.ResizeObserver) {
+            ro = new w.ResizeObserver(debounced);
+            ro.observe(scroller);
+            if (scroller.firstElementChild) ro.observe(scroller.firstElementChild);
+          }
+        } catch (e) { }
+        try { if (w.MutationObserver) { mo = new w.MutationObserver(debounced); mo.observe(scroller, { childList: true }); } } catch (e) { }
       }
       t.__srUnbind = function () {
         clearTimeout(dTimer);
@@ -3605,15 +3616,124 @@
   function frameVisible(el) {
     try { return el.ownerDocument.defaultView.getComputedStyle(el).display !== 'none'; } catch (e) { return true; }
   }
+  function optimizeGridBags(win) {
+    if (!win || !win.document) return;
+    var names = ['backpack', 'bagGrid', 'bagBag', 'cartBag'];
+    var protoAppend = win.Node && win.Node.prototype && win.Node.prototype.appendChild;
+    if (protoAppend) {
+      for (var i = 0; i < names.length; i++) {
+        var b = null;
+        try { b = win[names[i]]; } catch (e) { continue; }
+        if (!b || b.__cerFast || typeof b.refresh !== 'function' || typeof b.getConfig !== 'function' || typeof b.getContainerId !== 'function') continue;
+        b.__cerFast = true;
+        wrapFastBagMethod(win, b, 'refresh', protoAppend);
+        if (typeof b._flushPendingRefresh === 'function') wrapFastBagMethod(win, b, '_flushPendingRefresh', protoAppend);
+      }
+    }
+    var lock = null;
+    try { lock = win.bagLock; } catch (e) { }
+    if (lock && !lock.__cerDedup && typeof lock.apply === 'function') {
+      lock.__cerDedup = true;
+      var origApply = lock.apply, lastLock = null;
+      lock.apply = function (o) {
+        if (o && lastLock
+          && lastLock.cols === o.cols && lastLock.rows === o.rows
+          && lastLock.maxCols === o.maxCols && lastLock.maxRows === o.maxRows
+          && lastLock.extraTop === o.extraTop) return;
+        lastLock = o ? { cols: o.cols, rows: o.rows, maxCols: o.maxCols, maxRows: o.maxRows, extraTop: o.extraTop } : null;
+        return origApply.apply(lock, arguments);
+      };
+    }
+  }
+  function wrapFastBagMethod(win, bag, methodName, protoAppend) {
+    var orig = bag[methodName];
+    bag[methodName] = function () {
+      var t0 = Date.now();
+      var cid = '';
+      var container = null;
+      try { cid = bag.getContainerId(); container = cid ? win.document.getElementById(cid) : null; } catch (e) { }
+      if (!container) return orig.apply(bag, arguments);
+      var usedFast = false;
+      var need = 0;
+      var itemFrag = win.document.createDocumentFragment();
+      var patched = false;
+      try {
+        Object.defineProperty(container, 'innerHTML', {
+          configurable: true,
+          get: function () { return ''; },
+          set: function (v) {
+            if (v !== '' || usedFast) {
+              delete container.innerHTML;
+              container.innerHTML = v;
+              return;
+            }
+            var cfg = null;
+            try { cfg = bag.getConfig(); } catch (e) { }
+            need = (cfg && cfg.cols > 0 && cfg.rows > 0) ? (cfg.cols * cfg.rows) : 0;
+            if (need <= 0) {
+              delete container.innerHTML;
+              container.innerHTML = v;
+              return;
+            }
+            usedFast = true;
+            var oldItems = container.querySelectorAll('.item, .grid-item');
+            for (var oi = 0; oi < oldItems.length; oi++) oldItems[oi].remove();
+            var slots = container.querySelectorAll('.slot');
+            var cur = slots.length;
+            var lim = Math.min(cur, need);
+            for (var si = 0; si < lim; si++) {
+              if (slots[si].className !== 'slot') slots[si].className = 'slot';
+            }
+            if (cur > need) {
+              for (var ri = cur - 1; ri >= need; ri--) slots[ri].remove();
+            } else if (cur < need) {
+              var sf = win.document.createDocumentFragment();
+              for (var ai = cur; ai < need; ai++) {
+                var sl = win.document.createElement('div');
+                sl.className = 'slot';
+                sf.appendChild(sl);
+              }
+              protoAppend.call(container, sf);
+            }
+          }
+        });
+        container.appendChild = function (node) {
+          if (!usedFast) return protoAppend.call(container, node);
+          if (node && node.classList && node.classList.contains('slot')) return node;
+          if (node) itemFrag.appendChild(node);
+          return node;
+        };
+        patched = true;
+        return orig.apply(bag, arguments);
+      } finally {
+        if (patched) {
+          try { delete container.innerHTML; } catch (e) { }
+          try { delete container.appendChild; } catch (e) { }
+        }
+        if (usedFast && itemFrag.childNodes.length) {
+          try { protoAppend.call(container, itemFrag); } catch (e) { }
+        }
+        if (usedFast && methodName === 'refresh') {
+          var dt = Date.now() - t0;
+          if (dt > 120) {
+            try { console.warn('[CERail][Perf] fastRefresh ' + cid + ' ' + need + 'slots ' + dt + 'ms'); } catch (e) { }
+          }
+        }
+      }
+    };
+  }
   function attachFrame(f) {
     var doc = null;
     try { doc = f.el.contentDocument; } catch (e) { doc = null; }
     if (!doc || !doc.body) return false;
     f.doc = doc;
+    try { optimizeGridBags(doc.defaultView); } catch (e) { }
     if (!f.mo) {
       /* iframe 文档级观察器：官方（Vue）重建宿主/摘除 rail 均为 childList 变化——只看
          childList（属性抖动由 invariant 检查在 interval 兜底路覆盖，不进观察器回调）。 */
       f.mo = new MutationObserver(function (rs) {
+        var sc = SCENES[f.key];
+        if (sc && sc.native && sc.husb && doc.__srHb && doc.__srHb.wrap && doc.__srHb.wrap.isConnected && doc.__srHb.els && doc.__srHb.els[0] && doc.__srHb.els[0].isConnected) return;
         var touched = false;
         for (var i = 0; i < rs.length; i++) {
           if ((rs[i].addedNodes && rs[i].addedNodes.length) || (rs[i].removedNodes && rs[i].removedNodes.length)) { touched = true; break; }
@@ -4576,6 +4696,7 @@
       + '.srhb-scroll::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:4px}'
       + '.srhb-scroll.srhb-clip>#' + d.grids[0] + '{margin-bottom:0 !important}'
       + (d.grids[1] ? '.srhb-scroll.srhb-clip>#' + d.grids[1] + '{height:100% !important}' : '') /* 行视图填满窗高、走它自己的内滚 */
+      + '.grid-container>.slot{contain:layout style paint}'
       + 'body.srhb-wait>' + d.root + '{visibility:hidden}';
   }
   function hbRefit(doc) { /* 官方视口适配重跑：页面全局 viewportFit；取不到退回官方监听的 resize */
@@ -4597,7 +4718,7 @@
       var need = natural > cap;
       if (need !== clip) {
         wrap.classList.toggle('srhb-clip', need);
-        if (!need) wrap.style.height = '';
+        wrap.style.height = need ? (cap + 'px') : '';
         return true;
       }
       if (need && parseFloat(wrap.style.height) !== cap) { wrap.style.height = cap + 'px'; return true; }
@@ -4655,6 +4776,10 @@
       }
       var win = doc.defaultView;
       var S = doc.__srHb || (doc.__srHb = { d: d, els: els, wrap: wrap, root: root, pane: pane, win: win });
+      if (S.mo && wrap.isConnected && S.els && S.els[0] && S.els[0].isConnected) {
+        try { optimizeGridBags(win); } catch (e) { }
+        return;
+      }
       if (!S.mo) {
         var mo = new win.MutationObserver(function () {
           if (S.pend) return;
@@ -5084,6 +5209,7 @@
   function ensureMountedFrame(f) {
     var doc = f.doc, key = f.key, sc = SCENES[key];
     if (!doc || !doc.body || !sc) return;
+    try { optimizeGridBags(doc.defaultView); } catch (e) { }
     /* glist 全局物品栏（v1.9.0）：DyePanel/Heater 两页左面板接管——先于 bagtabs 分支跑
        （门关=拆净）；Heater 的 bagtabs 件在本轮稍后新增时由下方分支内二跑兜住（无闪帧） */
     if (GLIST[key]) { try { glistFrame(f); } catch (e) { try { console.warn('[CERail] glist 装配异常', e && (e.message || e)); } catch (e2) { } } }

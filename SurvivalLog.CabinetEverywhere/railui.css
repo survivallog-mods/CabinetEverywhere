@@ -629,3 +629,4 @@ img.cfx-dicon{width:14px;height:14px;object-fit:contain;margin-right:3px;vertica
    槽是 block、居中失效 → 1/16 留白全堆右侧。壳内覆盖为占满槽宽（内联定宽被 !important 压制，
    官方 resize 重设也恒被覆盖）；页签保持官方内容宽原样。 */
 #srp .sr-tabslot>.bag-tabs{width:auto !important;max-width:100%}
+.grid-container>.slot{contain:layout style paint}

@@ -42,7 +42,22 @@ internal static class CabinetCatalog
     };
 
     internal static bool Stale;
+    private static int _lastAgentCount = -1;
     internal static void MarkStale() => Stale = true;
+
+    internal static bool NeedsRefresh()
+    {
+        if (Stale || _allContainers.Count == 0) return true;
+        try
+        {
+            if (!GameCore.HotUpdate.BaseSingleton<GameCore.HotUpdate.Battle.Logic.BattleLogicWorld>.IsInstanceCreated)
+                return false;
+            var list = GameCore.HotUpdate.BaseSingleton<GameCore.HotUpdate.Battle.Logic.BattleLogicWorld>.Instance?._AgentManager?.agentList;
+            if (list == null) return false;
+            return list.Count != _lastAgentCount;
+        }
+        catch { return true; }
+    }
 
     private static bool IsFridge(GameCore.HotUpdate.Config_Furniture cfg)
     {
@@ -150,6 +165,8 @@ internal static class CabinetCatalog
                 // ctn 恒带家的柜子（探险模式入库按钮不隐藏、点了任务空转的路由，作者实测 2026-11-11）
                 _allContainers = new List<ContainerInst>();
                 _homeInstances = new List<ContainerInst>();
+                _lastAgentCount = 0;
+                Stale = false;
                 return;
             }
 
@@ -330,6 +347,7 @@ internal static class CabinetCatalog
                 CabinetEverywherePlugin.Log.LogInfo(
                     $"[CabinetEverywhere] 家中柜子实例 {fresh.Count} 个：{string.Join("、", names)}（进入烹饪/老鼠笼/酿酒界面时自动注入页签）");
             }
+            _lastAgentCount = agentList.Count;
             Stale = false;
         }
         catch (Exception e)

@@ -526,6 +526,7 @@ internal static class RailData
     {
         _bagOwner = 0;
         RailGround.Reset(); // 地面：家图判定缓存随档失效（mapId→IsHomeMap 语义换档变）
+        CabinetCatalog.MarkStale();
         LogisticsGlist.Reset();
         _forcePending = true;
         _tidyFailPending = false;

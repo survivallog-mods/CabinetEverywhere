@@ -186,29 +186,27 @@ internal static class TabInjector
         }
     }
 
-    private static void OnCookingOpenPostfix()
+    private static void OnCookingOpenPostfix(State_Web_Cooking __result)
     {
         try
         {
             if (CabinetEverywherePlugin.Enabled != null && !CabinetEverywherePlugin.Enabled.Value) return;
             if (!CabinetEverywherePlugin.EnableCooking.Value) return;
-            if (!GameCore.HotUpdate.BaseSingleton<ReduxUISystem>.IsInstanceCreated) return;
-            var rus = GameCore.HotUpdate.BaseSingleton<ReduxUISystem>.Instance;
-            if (rus == null) return;
-            InjectCookingTabs(rus, allowRepush: false);
+            if (__result == null) return;
+            if (CabinetCatalog.NeedsRefresh()) CabinetCatalog.RefreshHomeInstances();
+            InjectCookingState(__result, null, allowRepush: false);
         }
         catch (Exception e) { WarnOnce("openhook:cook", "烹饪开页预注入异常: " + e.Message); }
     }
 
-    private static void OnHusbandryOpenPostfix()
+    private static void OnHusbandryOpenPostfix(State_Web_Husbandry __result)
     {
         try
         {
             if (CabinetEverywherePlugin.Enabled != null && !CabinetEverywherePlugin.Enabled.Value) return;
-            if (!GameCore.HotUpdate.BaseSingleton<ReduxUISystem>.IsInstanceCreated) return;
-            var rus = GameCore.HotUpdate.BaseSingleton<ReduxUISystem>.Instance;
-            if (rus == null) return;
-            InjectHusbandryTabs(rus, allowRepush: false);
+            if (__result == null) return;
+            if (CabinetCatalog.NeedsRefresh()) CabinetCatalog.RefreshHomeInstances();
+            InjectHusbandryState(__result, null, allowRepush: false);
         }
         catch (Exception e) { WarnOnce("openhook:husb", "饲养开页预注入异常: " + e.Message); }
     }
@@ -219,14 +217,19 @@ internal static class TabInjector
         var s = Session("cooking");
         bool active = SafeActive(rus, CookingType);
         if (!active) { s.WasActive = false; s.Pending = false; return; }
-        InjectCookingTabs(rus, allowRepush: true);
+        var st = rus.GetStateByUI(CookingType)?.TryCast<State_Web_Cooking>();
+        InjectCookingState(st, rus, allowRepush: true);
     }
 
-    private static void InjectCookingTabs(GameCore.HotUpdate.ReduxUI.ReduxUISystem rus, bool allowRepush)
+    private static void InjectCookingState(State_Web_Cooking st, GameCore.HotUpdate.ReduxUI.ReduxUISystem rus, bool allowRepush)
     {
         var s = Session("cooking");
-        if (!s.WasActive) { s.WasActive = true; s.Injected.Clear(); }
-        var st = rus.GetStateByUI(CookingType)?.TryCast<State_Web_Cooking>();
+        if (!s.WasActive)
+        {
+            s.WasActive = true;
+            s.Injected.Clear();
+            if (CabinetCatalog.NeedsRefresh()) CabinetCatalog.RefreshHomeInstances();
+        }
         var tabs = st?.BagTabs;
         if (tabs == null || tabs.Count == 0) { s.Pending = true; return; } /* 十三批：官方数组未建——FastPoll 每帧续查，0.5s 门闩不再是首注入延迟源 */
         s.Pending = false;
@@ -248,7 +251,7 @@ internal static class TabInjector
             });
         int removed = RemoveUndesired(s, tabs, t => t?.OwnerId?.Value ?? 0, ActiveOwner(st), view, ctx);
         bool reordered = ApplyOrder(tabs, t => t?.OwnerId?.Value ?? 0, "cooking");
-        if (allowRepush && (added > 0 | removed > 0 | reordered)) Repush(rus, CookingType);
+        if (allowRepush && rus != null && (added > 0 | removed > 0 | reordered)) Repush(rus, CookingType);
     }
 
     private static void PollHusbandry(GameCore.HotUpdate.ReduxUI.ReduxUISystem rus)
@@ -256,20 +259,19 @@ internal static class TabInjector
         var s = Session("husbandry");
         bool active = SafeActive(rus, HusbandryType);
         if (!active) { s.WasActive = false; s.Pending = false; return; }
-        InjectHusbandryTabs(rus, allowRepush: true);
+        var st = rus.GetStateByUI(HusbandryType)?.TryCast<State_Web_Husbandry>();
+        InjectHusbandryState(st, rus, allowRepush: true);
     }
 
-    private static void InjectHusbandryTabs(GameCore.HotUpdate.ReduxUI.ReduxUISystem rus, bool allowRepush)
+    private static void InjectHusbandryState(State_Web_Husbandry st, GameCore.HotUpdate.ReduxUI.ReduxUISystem rus, bool allowRepush)
     {
         var s = Session("husbandry");
         if (!s.WasActive)
         {
             s.WasActive = true;
             s.Injected.Clear();
-            if (CabinetCatalog.Stale || CabinetCatalog.HomeInstances.Count == 0)
-                CabinetCatalog.RefreshHomeInstances();
+            if (CabinetCatalog.NeedsRefresh()) CabinetCatalog.RefreshHomeInstances();
         }
-        var st = rus.GetStateByUI(HusbandryType)?.TryCast<State_Web_Husbandry>();
         var tabs = st?.BagTabs;
         if (tabs == null || tabs.Count == 0) { s.Pending = true; return; }
         s.Pending = false;
@@ -289,7 +291,7 @@ internal static class TabInjector
             });
         int removed = RemoveUndesired(s, tabs, t => t?.OwnerId?.Value ?? 0, ActiveOwner(st), view, ctx);
         bool reordered = ApplyOrder(tabs, t => t?.OwnerId?.Value ?? 0, "husbandry");
-        if (allowRepush && (added > 0 | removed > 0 | reordered)) Repush(rus, HusbandryType);
+        if (allowRepush && rus != null && (added > 0 | removed > 0 | reordered)) Repush(rus, HusbandryType);
     }
 
     // ---- glist 三页数组收窄（2026-11-16 页签退役收尾；类头注释二次段取证）----
