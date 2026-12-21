@@ -3868,7 +3868,7 @@
     var UW_VER = '3';
     var cur = doc.getElementById('srNativeBp');
     if (cur) {
-      if ((cur.getAttribute('data-uw') || '') !== UW_VER) { cur.setAttribute('data-uw', UW_VER); cur.textContent = want; }
+      if ((cur.getAttribute('data-uw') || '') !== UW_VER) { cur.setAttribute('data-uw', UW_VER); cur.textContent = want; nbFitNudge(doc); }
       return;
     }
     var st = doc.createElement('style');
@@ -3877,6 +3877,22 @@
     st.setAttribute('data-uw', UW_VER);
     st.textContent = want;
     doc.head.appendChild(st);
+    nbFitNudge(doc);
+  }
+  /* 钳后促官方重适配（2026-12-21 玩家实报「界面还是变小」，本机复现台 late-clamp 实证）：
+     官方 applyViewportFit 按容器量测定 zoom，只在自家 watch/resize 时跑。钳 CSS 晚于官方首次
+     适配落地（开页首包可早于本 mod 观察器/轮询注入；实机具体输在哪一拍未取证，日志无背包页时序行）⇒ zoom 滞留未钳全高口径
+     （100 行柜 840/5730≈0.147：格区已钳 560、整页仍缩在屏幕中央）；转发去重后同内容 Info
+     不再触发官方重新适配=不自愈，无页签形态跟校早退更无人补。修=钳落地时若官方已写过 zoom
+     （=已按未钳布局适配过）才派一次 resize 促其按钳后布局复测（饲养页同款先例）。判据只读
+     内联样式串不触发布局；正常时序（钳先于首适配落地）zoom 为空=**零事件**，复现台实测
+     整个页面生命周期 0 次；迟到时候恰 1 次（同步约 8~11ms）。每文档至多一次，稳态零事件。 */
+  function nbFitNudge(doc) {
+    try {
+      var app = doc.getElementById('app');
+      if (!app || !app.style.zoom) return;
+      doc.defaultView.dispatchEvent(new doc.defaultView.Event('resize'));
+    } catch (e) { }
   }
 
   /* ================= v1.8.4 原生背包页 mod 按钮（UI-SPEC §0a-4；v1.8.6 扩柜侧排序） =================
@@ -4299,8 +4315,16 @@
         var bWrap0 = bPanel0 && bPanel0.querySelector('.grid-wrapper');
         if (bPanel0 && bWrap0) {
           var curAMt = aSlot.style.marginTop || '';
-          if (curAMt !== aSlot.__srAMt) { /* 官方（重）写沿：仅此拍剥离一次 */
-            var bias = aWrap.scrollTop; /* 只剥 A 自身滚动，不加减柜子侧（见上） */
+          /* 记忆门并入钳帽态（2026-12-21 玩家实报「界面还是变小」，复现台 late-clamp 实证）：钳 CSS
+             晚于官方首次适配落地时，官方原值一字未变而 capPx 由 none 变 560 ⇒ hiddenBias 由 0 变
+             非 0，旧门（只认内联值变）判「已剥过」永不重剥 ⇒ A 槽滞留顶推 1884px、容器 2638px、
+             zoom 0.318 卡死；钳后 resize 促官方重适配写回同值也一样漏。改：记官方原值与其量测时
+             A 的滚动量，写沿或钳帽态变都按记下的原值重剥（非写沿不读滚动=零额外布局）。 */
+          var capKey = String(capPx); /* 'none' 态 parseFloat=NaN，串化后才自等 */
+          var edge = curAMt !== aSlot.__srAMt || aSlot.__srRaw == null; /* 官方（重）写沿 */
+          if (edge || capKey !== aSlot.__srCap) {
+            if (edge) { aSlot.__srRaw = curAMt; aSlot.__srS0 = aWrap.scrollTop; }
+            var bias = aSlot.__srS0 || 0; /* 只剥 A 自身滚动，不加减柜子侧（见上） */
             /* 隐藏行剥离（玩家实报 2026-12-12「整理物资界面下移和缩小」）：官方 delta 按**全部内容**
                中点算，格区被 560 钳后柜子看不见的行不再占位 ⇒ 柜子行数 > 背包侧最大页签行数时
                A（经②再带 B）被顶下 (rowsB−maxRows)×CELL/2、容器等量变高 ⇒ 整页缩小（harness 实测
@@ -4309,13 +4333,14 @@
             var hidB = (rowsB > capRows ? rowsB - capRows : 0) * CELL;
             var hidMax = (maxRows > capRows ? maxRows - capRows : 0) * CELL;
             var hiddenBias = (hidB - hidMax) / 2;
-            var mtVal = parseFloat(curAMt) || 0;
+            var mtVal = parseFloat(aSlot.__srRaw) || 0;
             var baseAM = Math.max(0, mtVal - bias);
             var wantAM = Math.max(0, Math.round(Math.min(baseAM, baseAM - hiddenBias) * 10) / 10);
-            if (Math.abs(mtVal - wantAM) > 0.05) {
+            if (Math.abs((parseFloat(curAMt) || 0) - wantAM) > 0.05) {
               aSlot.style.marginTop = wantAM + 'px'; writes++;
             }
             aSlot.__srAMt = aSlot.style.marginTop || '';
+            aSlot.__srCap = capKey;
           }
         }
       }
