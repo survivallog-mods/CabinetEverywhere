@@ -4506,7 +4506,7 @@
     var r = S.rc.call(S.grid), z = parseFloat(doc.defaultView.getComputedStyle(doc.body).zoom) || 1;
     return { c: Math.floor(((S.mx - r.left) / z - 3) / S.cell), r: Math.floor(((S.my - r.top) / z - 3) / S.cell) };
   }
-  function shopAlignTick(doc) {
+  function shopAlignTick(doc, force) {
     try {
       var S = doc.__srShop;
       if (!S || !S.grid || !S.wrap) return 0;
@@ -4517,6 +4517,10 @@
       if (!panel || !slot || !column || !right || !list) return 0;
       var wrap = S.wrap, grid = S.grid, win = doc.defaultView;
       if (!win) return 0;
+      /* 官方整页缩放未撤=rect（视口 px）与 offsetHeight/内联值（布局 px）不同单位，本函数的算式只在 zoom=1 下成立
+         （官方自家 syncSlotHeight 同约束，见其 relayout 注释）——观察器/周期路此时不校；校正在量测钩里做
+         （官方 apply 先撤 zoom 再量，force 走那条） */
+      if (!force) { var zNow = parseFloat(win.getComputedStyle(doc.body).zoom) || 1; if (Math.abs(zNow - 1) > 0.001) return 0; }
       var cols = curTab === 1 ? +bag.trunkGridCols : +bag.gridCols, gw = parseFloat(grid.style.width);
       var cell = (cols > 0 && isFinite(gw) && gw > 0) ? gw / cols : 56;
       S.cell = cell;
@@ -4612,6 +4616,45 @@
     win.addEventListener('mousemove', function (ev) { S.mx = ev.clientX; S.my = ev.clientY; }, true);
     win.addEventListener('mousedown', function (ev) { S.mx = ev.clientX; S.my = ev.clientY; shopOrigin(doc); }, true);
   }
+  /* 官方视口适配量测前置钩（2026-12-22 游戏更新，作者实报「灾前商店又这样了」）：官方 ShopUI 新增整页
+     缩放——背包/后备箱超 11 行即 needFit，relayout=syncSlotHeight（按**全行数**给最高页签预留槽高）后
+     紧接 _fit.apply() 量 .shop-container 定 body.zoom。后备箱页签被本 mod 改到 100 行 ⇒ 预留≈5600px、
+     1440 高视口 zoom≈0.245（复现台 2560×1440 实测同值）；② 的观察器跟校只能排在官方量完之后（微任务），
+     把槽改回钳后高也没人再让官方重量=整页缩在屏幕中央。修=在官方要量的容器上挂 offsetWidth/offsetHeight
+     实例访问器（③ 格 rect 同款先例）：官方一读，先按②把四项内联校到钳后口径，再返回真值——官方直接量到
+     校正后的布局，一次到位，不多派事件、不多一次整页重算。官方 apply 先撤 zoom 再量 ⇒ 钩里算式单位自洽
+     （故 force 绕过 shopAlignTick 的 zoom 门）。脏判据=四项内联与上次校准值不同（官方重写）或视口尺寸
+     变了；干净=四次串比早退。钩装上时官方已写过 body.zoom（=按未校正布局适配过）才补派一次 resize。 */
+  function shopFitHook(doc) {
+    try {
+      var S = doc.__srShop;
+      if (!S || !S.grid || !S.wrap) return;
+      var slot = doc.querySelector('.left-slot'), column = doc.querySelector('.left-column'), right = doc.querySelector('.right-panel');
+      if (!slot || !column || !right) return;
+      var win = doc.defaultView, vp = win.innerWidth + 'x' + win.innerHeight;
+      var now = [slot.style.height, column.style.top, slot.style.marginTop, right.style.marginTop], same = !!S.calib && S.calibVp === vp;
+      for (var i = 0; same && i < 4; i++) if (S.calib[i] !== now[i]) same = false;
+      if (same) return;
+      for (var k = 0; k < 3 && shopAlignTick(doc, true) > 0; k++) { }
+      S.calib = [slot.style.height, column.style.top, slot.style.marginTop, right.style.marginTop];
+      S.calibVp = vp;
+    } catch (e) { }
+  }
+  function shopFitHookInstall(doc, S) {
+    var ctn = doc.querySelector('.shop-container');
+    if (!ctn || ctn.__srShopFit) return;
+    /* 两个访问器沿原型链现找（Chromium 148 实测在 HTMLElement.prototype，不在 Element.prototype）；找不到=不装、不置标 */
+    var win = doc.defaultView, dW = null, dH = null;
+    for (var p = ctn; p && !(dW && dH); p = Object.getPrototypeOf(p)) {
+      if (!dW) dW = Object.getOwnPropertyDescriptor(p, 'offsetWidth');
+      if (!dH) dH = Object.getOwnPropertyDescriptor(p, 'offsetHeight');
+    }
+    if (!dW || !dH || typeof dW.get !== 'function' || typeof dH.get !== 'function') return;
+    Object.defineProperty(ctn, 'offsetWidth', { configurable: true, get: function () { shopFitHook(doc); return dW.get.call(this); } });
+    Object.defineProperty(ctn, 'offsetHeight', { configurable: true, get: function () { shopFitHook(doc); return dH.get.call(this); } });
+    ctn.__srShopFit = true;
+    if (doc.body.style.zoom) { try { win.dispatchEvent(new win.Event('resize')); } catch (e) { } }
+  }
   function shopEnsure(f) {
     try {
       var doc = f.doc;
@@ -4634,6 +4677,7 @@
       var S = doc.__srShop || (doc.__srShop = { rc: doc.defaultView.Element.prototype.getBoundingClientRect, mx: null, my: null });
       if (S.grid !== grid || S.wrap !== wrap) { S.grid = grid; S.wrap = wrap; shopPatchGrid(doc, S); }
       if (!S.bound) { S.bound = true; shopBind(doc, S); }
+      shopFitHookInstall(doc, S);
       sbMakeIndicator(doc, doc.body, wrap, 'background:rgba(255,255,255,.32)', 'srShopSbTrack', true);
       shopAlignSettle(doc);
     } catch (e) { try { console.warn('[CERail] shopEnsure 失败', e && (e.message || e)); } catch (e2) { } }
