@@ -31,6 +31,7 @@ internal static class CabinetCatalog
     /// 这些会出现在功能界面的页签数组里（如无人机交易的中控台页签）——误收进筛选名单又无
     /// 匹配标签会被当柜子藏掉，官方 A/D 步进切过去即被弹回＝卡死闪一下（2026-10-15 实测）。
     /// 排除=永不参与筛选=页签常显。
+    /// 2026-12-24 起包标记=0 的功能包由 StorageGate ①（官方储物包标记）自动出局，本名单退居兜底。
     /// </summary>
     private static readonly HashSet<int> NonStorageBagIds = new()
     {
@@ -38,6 +39,7 @@ internal static class CabinetCatalog
         5007, 5008, 5009, 5014, 5015, 5016, 5017, 5018, 5019, 5020, 5021, 5022, 115002, 115004, // 老鼠笼/粉碎机投料接料/口粮压制槽产出/自动诱捕笼/暖房工程台/堆肥箱/酿酒桶
         3001, 1050, 1008, 1009, 1060, 1062, 1014, 10001, 10004, 110010, // 围栏/吊篮/无人机货舱/无人机中控台/门/通信设备燃料仓/窗/床/垃圾桶
         5023, 5024, 5026, // 饲养食槽(5023禽舍/5024兽笼/5026鱼池)
+        5025, 5031, 5032, 5029, 5100, 5103, 5127, // 鼠箱食槽/超大型兽笼食槽/超大型禽舍食槽（作者实报 2026-12-24 超大型禽舍界面超出屏幕）/自动猫砂盆/守工程台待交/院子改造待交(5103·5127)，官方 2026-12-18 新增
         5028, 5030, 5101, 5102, 115006, // 自动喂食器/饲养升级暂存/房车待交/导弹车待交/调酒台
     };
 
@@ -97,6 +99,7 @@ internal static class CabinetCatalog
         var excludeCfg = BagTable.ParseIds(CabinetEverywherePlugin.ExcludeFurnitureIds.Value);
         var includeCfg = BagTable.ParseIds(CabinetEverywherePlugin.IncludeFurnitureIds.Value);
         var excludeBag = BagTable.ParseIds(CabinetEverywherePlugin.ExcludeBagIds.Value);
+        var bags = BagTable.BagDict(cm);
 
         foreach (var pair in dict)
         {
@@ -114,7 +117,7 @@ internal static class CabinetCatalog
             // 老配置文件里的旧值（BepInEx 已有键不重写）——只查 cfg 时 115002 堆肥箱经
             // CraftSourceInjector 进原生制作源白名单，工作台/粉碎机把它当柜子出页签（2026-11-16）
             else if (excludeCfg.Contains(pair.Key) || NonStorageFurnitureIds.Contains(pair.Key)) want = false;
-            else want = bagId > 0 && !coldChain && !excludeBag.Contains(bagId) && !NonStorageBagIds.Contains(bagId);
+            else want = bagId > 0 && IsStorageBag(bags, bagId) && !coldChain && !excludeBag.Contains(bagId) && !NonStorageBagIds.Contains(bagId);
 
             if (want) result.Add(pair.Key);
         }
@@ -172,7 +175,9 @@ internal static class CabinetCatalog
 
             var cm = BagTable.Cm();
             var dict = BagTable.FurnDict(cm);
+            var bags = BagTable.BagDict(cm);
             var excludeBagCfg = BagTable.ParseIds(CabinetEverywherePlugin.ExcludeBagIds.Value);
+            var includeCfg = BagTable.ParseIds(CabinetEverywherePlugin.IncludeFurnitureIds.Value);
             var all = new List<ContainerInst>();
             var fresh = new List<ContainerInst>();
             var extraNames = new List<string>(); // 不在原生枚举结果里的（楼层过滤导致），日志用
@@ -202,12 +207,14 @@ internal static class CabinetCatalog
                 // （IsHomeMap 较重，且用严格相等短路——绝大多数家具就在主图上），最后才读其余字段。
                 // NonStorageFurnitureIds 家具级兜底（2026-11-17）：66196 染料桶与纸箱共用 BagId，
                 // BagId 级挡不住不误伤；老 cfg ExcludeFurnitureIds 缺条目时由代码名单兜住。
+                // StorageGate ①（2026-12-24）：包的官方储物标记=1 才算柜子（IncludeFurnitureIds 显式写的不受限）。
                 GameCore.HotUpdate.Config_Furniture cfg = null;
                 try { dict?.TryGetValue(cfgId, out cfg); } catch { }
                 int bagId = 0;
                 try { if (cfg != null) bagId = cfg.BagId; } catch { }
                 if (bagId <= 0 || excludeBagCfg.Contains(bagId) || NonStorageBagIds.Contains(bagId)
-                    || NonStorageFurnitureIds.Contains(cfgId))
+                    || NonStorageFurnitureIds.Contains(cfgId)
+                    || (!includeCfg.Contains(cfgId) && !IsStorageBag(bags, bagId)))
                     continue;
 
                 int furnMap = 0;
@@ -222,6 +229,8 @@ internal static class CabinetCatalog
                 // 类别+标签（仅对通过门槛的家中容器读——组件字典索引/电器属性最贵，放最后）
                 bool coldChain = IsFridge(cfg);
                 bool rack = HasComponent(furn, typeof(GameCore.HotUpdate.Battle.Logic.MaterialRackComponent));
+                // StorageGate ②（2026-12-24）：带官方功能族组件（调酒台/酿酒桶/垃圾桶…）=功能家具，不当容器；材料架走 kind 'r'
+                if (!rack && !includeCfg.Contains(cfgId) && HasFunctionalComp(furn, cfg, cfgId)) continue;
                 char kind = rack ? 'r' : (coldChain ? 'f' : 'c');
 
                 var inst = new ContainerInst
@@ -404,6 +413,47 @@ internal static class CabinetCatalog
             return dict != null && dict[Il2CppInterop.Runtime.Il2CppType.From(type)] != null;
         }
         catch { return false; }
+    }
+
+    /// <summary>StorageGate ①：官方储物包标记。材料架包（RailUi.RackBagId）显式放行；包表/包行取不到或异常=按储物（维持旧行为）。</summary>
+    private static bool IsStorageBag(Il2CppSystem.Collections.Generic.Dictionary<int, GameCore.HotUpdate.Config_Bag> bags, int bagId)
+    {
+        try
+        {
+            int? useOwnerName = null;
+            if (bags != null && bags.TryGetValue(bagId, out var bag) && bag != null) useOwnerName = bag.UseOwnerName;
+            return StorageGate.IsStorageBag(useOwnerName, bagId == RailUi.RackBagId);
+        }
+        catch { return true; }
+    }
+
+    /// <summary>StorageGate ②：实例组件类型名逐个过门（只对已过廉价门槛的家中候选调用）。未登记组件按家具按钮裁决，
+    /// 放行时 WarnOnce 报警。</summary>
+    private static bool HasFunctionalComp(GameCore.HotUpdate.Battle.Logic.Furniture furn, GameCore.HotUpdate.Config_Furniture cfg, int cfgId)
+    {
+        try
+        {
+            var dict = furn.agentComponentDictionary;
+            if (dict == null) return false;
+            var names = new List<string>();
+            foreach (var kv in dict)
+            {
+                string n = null;
+                try { n = kv.Key?.Name; } catch { }
+                names.Add(n);
+            }
+            var funcs = new List<int>();
+            try { var fl = cfg?.FurnitureFunc; if (fl != null) for (int i = 0; i < fl.Count; i++) funcs.Add(fl[i]); } catch { }
+            if (StorageGate.HasFunctionalComp(names, funcs, out var unknown)) return true;
+            if (unknown != null)
+                WarnOnce("comp:" + unknown, "带包家具 " + cfgId + " 带未登记组件 " + unknown + "（按钮全为储物类，按柜子处理）——若为功能家具请把组件名加入 StorageGate.FunctionalCompNames");
+            return false;
+        }
+        catch (Exception e)
+        {
+            WarnOnce("comp", "家具组件读取失败（按柜子处理）: " + e.Message);
+            return false;
+        }
     }
 
     private static bool _instanceLogged;
