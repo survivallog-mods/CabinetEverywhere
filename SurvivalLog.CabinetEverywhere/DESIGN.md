@@ -33,6 +33,7 @@
 | 工作台 | ToolTable | tt | Material |
 | 粉碎机 | Shredder | cart | Material |
 | 温室工程台 | GreenhouseBuild | cart | Material |
+| 饲养升级（鱼池/禽舍/兽笼/鼠箱） | HusbandryUpgrade | cart | Material |
 | 无人机交易 | Trade（不是 TradeUI） | trade | Browser |
 | 调度机队（无人机站） | DroneHub | bag | Browser |
 
@@ -284,7 +285,7 @@ max 65ms；每件完成 TryCreateItem 230~263ms。级联构成（G4/G14）：单
 | Burden.CabinetUnburden | true | **柜子负重解放（负重批 2026-11-07，原独立 mod CabinetBurden 并回）**：true=家具储物包 Burden 清零（官方无负重语义，负重条整行隐藏）；false=写回原生。名单自动发现，内置排除购物车 3/轿车 4；读档后对已存在容器生效（见 §13） |
 | Filter.Enable | true | 标签筛选总开关：关闭后不注入筛选（场景视图一并失效，页签全部显示） |
 | Scenario.View_Cooking / View_RatCage / View_BrewPanel / View_DyePanel / View_Compressor | Food | 烹饪/老鼠笼/酿酒桶/颜料桶/口粮压制机 视图 |
-| Scenario.View_ToolTable / View_Shredder / View_GreenhouseBuild | Material | 工作台/粉碎机/温室工程台 视图 |
+| Scenario.View_ToolTable / View_Shredder / View_GreenhouseBuild / View_HusbandryUpgrade | Material | 工作台/粉碎机/温室工程台/饲养升级 视图（饲养升级通过 `Reducer_Web_HusbandryUpgrade.RA_Open` prefix 预筛 + `TabGate.PollHusbandryUpgrade` 对账） |
 | Scenario.View_Trade / View_DroneHub | Browser | 无人机交易/调度机队 视图 |
 | Debug.Verbose | false | 每条明细 |
 | Debug.ListOnReady | true | 启动日志列全名单（核对用） |

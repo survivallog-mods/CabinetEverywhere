@@ -77,6 +77,7 @@ if (Test-Path $srcCfg) {
     $txt = $txt -replace '(?m)^(View_ToolTable\s*=\s).*$',       '${1}Material'
     $txt = $txt -replace '(?m)^(View_Shredder\s*=\s).*$',        '${1}Material'
     $txt = $txt -replace '(?m)^(View_GreenhouseBuild\s*=\s).*$', '${1}Material'
+    $txt = $txt -replace '(?m)^(View_HusbandryUpgrade\s*=\s).*$', '${1}Material'
     $txt = $txt -replace '(?m)^(View_Trade\s*=\s).*$',           '${1}Browser'
     $txt = $txt -replace '(?m)^(View_DroneHub\s*=\s).*$',        '${1}Browser'
     $txt = $txt -replace '(?m)^(DumpFurniture\s*=\s).*$',        '${1}false'

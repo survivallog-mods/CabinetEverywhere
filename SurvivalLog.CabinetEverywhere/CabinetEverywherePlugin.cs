@@ -87,7 +87,7 @@ public sealed class CabinetEverywherePlugin : BasePlugin
 
     // 场景视图（键=实测 iframe id，T1 report L203-214：Trade 不是 TradeUI、Brew 页 id=BrewPanel）
     internal static ConfigEntry<ScenarioView> ViewCooking, ViewRatCage, ViewBrewPanel, ViewDyePanel, ViewCompressor,
-                                              ViewToolTable, ViewShredder, ViewGreenhouseBuild, ViewTrade, ViewDroneHub, ViewFuelGenerator, ViewHeater;
+                                              ViewToolTable, ViewShredder, ViewGreenhouseBuild, ViewHusbandryUpgrade, ViewTrade, ViewDroneHub, ViewFuelGenerator, ViewHeater;
     // EnableFuelGen/EnableHeater/EnableGlistDye/EnableGlistHeater/EnableGlistFuelGen/EnableGlistBasket
     // 已退役（2026-11-16 作者令「glist 必须启用，不留开关不留回退面」）；glist 六页（染料桶/暖炉/
     // 发电机/老鼠笼/酿酒桶/篮子）恒启用。老 cfg 残留值忽略（UniformBagWidth 退役先例）。
@@ -182,6 +182,7 @@ public sealed class CabinetEverywherePlugin : BasePlugin
         ViewToolTable       = Config.Bind("Scenario", "View_ToolTable",       ScenarioView.Material, "工作台" + viewDesc);
         ViewShredder        = Config.Bind("Scenario", "View_Shredder",        ScenarioView.Material, "粉碎机" + viewDesc);
         ViewGreenhouseBuild = Config.Bind("Scenario", "View_GreenhouseBuild", ScenarioView.Material, "温室工程台" + viewDesc);
+        ViewHusbandryUpgrade = Config.Bind("Scenario", "View_HusbandryUpgrade", ScenarioView.Material, "饲养升级" + viewDesc);
         ViewTrade           = Config.Bind("Scenario", "View_Trade",           ScenarioView.Browser, "无人机交易" + viewDesc);
         ViewDroneHub        = Config.Bind("Scenario", "View_DroneHub",        ScenarioView.Browser, "调度机队（无人机站）" + viewDesc);
         // Fuel 视图（燃料标签 1013 柜）当前仅本页消费；Browser/其他视图照常可指派（spec §5.4）
@@ -206,6 +207,7 @@ public sealed class CabinetEverywherePlugin : BasePlugin
         ViewToolTable.SettingChanged += reload;
         ViewShredder.SettingChanged += reload;
         ViewGreenhouseBuild.SettingChanged += reload;
+        ViewHusbandryUpgrade.SettingChanged += reload;
         ViewTrade.SettingChanged += reload;
         ViewDroneHub.SettingChanged += reload;
         ViewFuelGenerator.SettingChanged += reload;
@@ -242,6 +244,7 @@ public sealed class CabinetEverywherePlugin : BasePlugin
         // 数值帧级推送（治 0.5s 轮询可感延迟；TradeFxRefreshHook 同款架构）
         CookingFxRefreshHook.Install();
         TabInjector.InstallOpenHooks();
+        TabGate.InstallOpenHooks();
         BartendGlobal.Install();
         // 尺寸抢写钩（读档掉物品修复 2026-11-12）：读档表回原生+物品按原生校验越界官方掉落
         // ——ItemManager 启动族 prefix 抢写 + 帧级 SizeGuard 守卫（RailUi.FastPoll）

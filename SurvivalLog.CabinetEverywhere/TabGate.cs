@@ -360,7 +360,77 @@ internal static class TabGate
     private static readonly Il2CppSystem.Type ShredderType = Il2CppInterop.Runtime.Il2CppType.From(typeof(WebUI_Shredder));
     private static readonly Il2CppSystem.Type CompressorType = Il2CppInterop.Runtime.Il2CppType.From(typeof(WebUI_Compressor));
     private static readonly Il2CppSystem.Type GreenhouseType = Il2CppInterop.Runtime.Il2CppType.From(typeof(WebUI_GreenhouseBuild));
+    private static readonly Il2CppSystem.Type HusbandryUpgradeType = Il2CppInterop.Runtime.Il2CppType.From(typeof(WebUI_HusbandryUpgrade));
     private static readonly Il2CppSystem.Type TradeType = Il2CppInterop.Runtime.Il2CppType.From(typeof(WebUI_TradeUI));
+
+    private static bool _openHooksInstalled;
+
+    /// <summary>开页预筛钩（饲养升级 HusbandryUpgrade）：在官方 RA_Open 建页签前先按视图过滤
+    /// Ac_HusbandryUpgrade_Open.CabinetBags / CabinetConfigIds，避免首帧闪全量、并防止无关柜子污染
+    /// CartMaxCols/CartMaxRows 与同名编号。</summary>
+    internal static void InstallOpenHooks()
+    {
+        if (_openHooksInstalled) return;
+        try
+        {
+            var h = new HarmonyLib.Harmony("com.local.survivallog.cabineteverywhere.tabgateopen");
+            var m = HarmonyLib.AccessTools.Method(typeof(Reducer_Web_HusbandryUpgrade), "RA_Open");
+            if (m != null)
+            {
+                h.Patch(m, prefix: new HarmonyLib.HarmonyMethod(typeof(TabGate), nameof(OnHusbandryUpgradeOpenPrefix)));
+                _openHooksInstalled = true;
+                Log("饲养升级开页预筛钩已挂（Reducer_Web_HusbandryUpgrade.RA_Open prefix）");
+            }
+            else
+            {
+                WarnOnce("openhook:husbandryupgrade:miss", "未找到 Reducer_Web_HusbandryUpgrade.RA_Open，饲养升级页签回退 0.5s/FastPoll 事后对账");
+            }
+        }
+        catch (Exception e)
+        {
+            WarnOnce("openhook:husbandryupgrade:inst", "饲养升级开页预筛钩安装失败: " + e.Message);
+        }
+    }
+
+    private static void OnHusbandryUpgradeOpenPrefix(Ac_HusbandryUpgrade_Open __0)
+    {
+        try
+        {
+            if (CabinetEverywherePlugin.Enabled != null && !CabinetEverywherePlugin.Enabled.Value) return;
+            if (CabinetEverywherePlugin.FilterEnable != null && !CabinetEverywherePlugin.FilterEnable.Value) return;
+            string view = ViewOf(CabinetEverywherePlugin.ViewHusbandryUpgrade);
+            if (view == "Browser") return;
+            if (__0 == null) return;
+            var bags = __0.CabinetBags;
+            if (bags == null || bags.Count == 0) return;
+            var cfgIds = __0.CabinetConfigIds;
+            if (CabinetCatalog.NeedsRefresh()) CabinetCatalog.RefreshHomeInstances();
+            var ctx = TagCtx.Build();
+            int removed = 0;
+            for (int i = bags.Count - 1; i >= 0; i--)
+            {
+                long ownerId = 0;
+                try { ownerId = bags[i]?.OwnerId ?? 0; } catch { }
+                if (ownerId == 0) continue;
+                if (Judge(ownerId, view, ctx) == Verdict.Remove)
+                {
+                    try
+                    {
+                        bags.RemoveAt(i);
+                        if (cfgIds != null && i < cfgIds.Count) cfgIds.RemoveAt(i);
+                        removed++;
+                    }
+                    catch { }
+                }
+            }
+            if (removed > 0)
+                Log($"饲养升级开页预筛 视图={view} 移出 {removed} 条不匹配页签（剩 {bags.Count} 条）");
+        }
+        catch (Exception e)
+        {
+            WarnOnce("openhook:husbandryupgrade", "饲养升级开页预筛异常: " + e.Message);
+        }
+    }
 
     private static readonly HashSet<string> Warned = new();
     private static void WarnOnce(string key, string msg)
@@ -403,6 +473,7 @@ internal static class TabGate
             FastOne(rus, ShredderType, "shredder", PollShredder);
             FastOne(rus, CompressorType, "compressor", PollCompressor);
             FastOne(rus, GreenhouseType, "greenhouse", PollGreenhouse);
+            FastOne(rus, HusbandryUpgradeType, "husbandryupgrade", PollHusbandryUpgrade);
             FastOne(rus, TradeType, "trade", PollTrade);
         }
         catch (Exception e)
@@ -427,6 +498,7 @@ internal static class TabGate
             PollShredder(rus);
             PollCompressor(rus);
             PollGreenhouse(rus);
+            PollHusbandryUpgrade(rus);
             PollTrade(rus);
         }
         catch (Exception e)
@@ -641,9 +713,11 @@ internal static class TabGate
     private static long OwnerOf(Data_Web_Shredder_Tab t) { try { return t?.OwnerId?.Value ?? 0; } catch { return 0; } }
     private static long OwnerOf(Data_Web_Compressor_Tab t) { try { return t?.OwnerId?.Value ?? 0; } catch { return 0; } }
     private static long OwnerOf(Data_Web_GreenhouseBuild_Tab t) { try { return t?.OwnerId?.Value ?? 0; } catch { return 0; } }
+    private static long OwnerOf(Data_Web_HusbandryUpgrade_Tab t) { try { return t?.OwnerId?.Value ?? 0; } catch { return 0; } }
     private static void SetTabIndex(Data_Web_Shredder_Tab t, int i) { try { if (t != null) t.Index = i; } catch { } }
     private static void SetTabIndex(Data_Web_Compressor_Tab t, int i) { try { if (t != null) t.Index = i; } catch { } }
     private static void SetTabIndex(Data_Web_GreenhouseBuild_Tab t, int i) { try { if (t != null) t.Index = i; } catch { } }
+    private static void SetTabIndex(Data_Web_HusbandryUpgrade_Tab t, int i) { try { if (t != null) t.Index = i; } catch { } }
 
     private static void PollShredder(GameCore.HotUpdate.ReduxUI.ReduxUISystem rus)
     {
@@ -721,6 +795,22 @@ internal static class TabGate
                 v => { try { st.ActiveTab.Value = v; } catch { } });
         }
         catch (Exception e) { WarnOnce("greenhouse", "温室工程台视图对账异常: " + e.Message); }
+    }
+
+    private static void PollHusbandryUpgrade(GameCore.HotUpdate.ReduxUI.ReduxUISystem rus)
+    {
+        try
+        {
+            if (!SafeActive(rus, HusbandryUpgradeType)) return;
+            var st = rus.GetStateByUI(HusbandryUpgradeType)?.TryCast<State_Web_HusbandryUpgrade>();
+            var tabs = st?.CartTabs;
+            if (tabs == null || tabs.Count == 0) return;
+            ReconcileCart(rus, HusbandryUpgradeType, tabs, "饲养升级", "husbandryupgrade", ViewOf(CabinetEverywherePlugin.ViewHusbandryUpgrade),
+                OwnerOf, SetTabIndex,
+                () => { try { return st.ActiveTab?.Value ?? 0; } catch { return 0; } },
+                v => { try { st.ActiveTab.Value = v; } catch { } });
+        }
+        catch (Exception e) { WarnOnce("husbandryupgrade", "饲养升级视图对账异常: " + e.Message); }
     }
 
     // ---- Trade（BagTabs=List<BagTabEntry> POCO，attr 制无下标耦合：移出+排序即可，pin/player 条目恒留） ----

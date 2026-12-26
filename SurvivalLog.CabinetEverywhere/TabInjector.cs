@@ -65,6 +65,7 @@ internal static class TabInjector
         "ToolTable" => "tooltable",
         "Shredder" => "shredder",
         "GreenhouseBuild" => "greenhouse",
+        "HusbandryUpgrade" => "husbandryupgrade",
         "Compressor" => "compressor",
         "Trade" => "trade",
         "DroneHub" => "dronehub",
@@ -432,6 +433,13 @@ internal static class TabInjector
                 if (cvm != null && cvm._BagMsg != null)
                 {
                     cvm._BagMsg.WaitForSend = true;
+                    vm.OnMsgChange();
+                    return;
+                }
+                var huvm = vm.TryCast<WebUI_HusbandryUpgrade>();
+                if (huvm != null && huvm._BagMsg != null)
+                {
+                    huvm._BagMsg.WaitForSend = true;
                     vm.OnMsgChange();
                     return;
                 }
