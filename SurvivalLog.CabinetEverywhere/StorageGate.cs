@@ -33,7 +33,7 @@ internal static class StorageGate
     /// <summary>官方功能族专属组件（Furniture.Initialize / InitRobotDock 挂载；材料架另走 kind 'r'，见 RackCompName）。</summary>
     private static readonly HashSet<string> FunctionalCompNames = new()
     {
-        "BartendComponent", "BrewComponent", "BuildShopComponent", "CompressorComponent", "CookingComponent",
+        "AquariumComponent", "BartendComponent", "BrewComponent", "BuildShopComponent", "CompressorComponent", "CookingComponent",
         "DroneHubComponent", "DroneTripComponent", "DyeComponent", "FeedMillComponent", "GeneratorFuelComponent",
         "HusbandryComponent", "MusicPlayerComponent", "PlantComponent", "RatCageComponent", "RobotDockComponent",
         "ShopComponent", "ShredderComponent", "SignalStationComponent", "TowerDeviceComponent", "TrashCanComponent", "VaseComponent",
