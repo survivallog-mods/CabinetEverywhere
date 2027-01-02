@@ -288,11 +288,20 @@ internal static class RailSortMath
         return 1f;
     }
 
-    /// <summary>鉴定加成（ProjectCook TalentInputs.ReadAppraisal 同键）。</summary>
+    private static float _appraisalVal;
+    private static int _appraisalAtMs = int.MinValue;
+
+    /// <summary>鉴定加成（ProjectCook TalentInputs.ReadAppraisal 同键；2s 缓存与 FactorsNow 同口径）。</summary>
     internal static float Appraisal()
     {
-        try { return GameCore.HotUpdate.Battle.Logic.Furniture.GetTalentEffectRatio("Buff/AE_StrangerTradeAppraisalBonus"); }
-        catch { return 0f; }
+        int nowMs = Environment.TickCount;
+        if (nowMs - _appraisalAtMs < 2000) return _appraisalVal;
+        float v = 0f;
+        try { v = GameCore.HotUpdate.Battle.Logic.Furniture.GetTalentEffectRatio("Buff/AE_StrangerTradeAppraisalBonus"); }
+        catch { }
+        _appraisalVal = v;
+        _appraisalAtMs = nowMs;
+        return v;
     }
 
     // ================= Trade 页当前交易对象需求（State_Web_TradeUI） =================

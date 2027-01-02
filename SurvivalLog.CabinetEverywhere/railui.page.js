@@ -887,11 +887,18 @@
     } catch (e) { }
     return false;
   }
+  var CMD_SEQ = 0;
   function cmd(op, payload) {
     var entry = { op: op };
     if (payload) for (var k in payload) entry[k] = payload[k]; /* 平铺：drain 项 = {op,...payload}，与契约行同形 */
+    entry._seq = ++CMD_SEQ;
     if (postVuplex('__CERAIL__:cmd:' + JSON.stringify(entry))) return;
     CMDQ.push(entry);
+  }
+  function cmdOutSeq(op, payload) {
+    var before = CMD_SEQ;
+    cmdOut(op, payload);
+    return CMD_SEQ > before ? CMD_SEQ : 0;
   }
   /* 内部统一出口：走 window.__CERAIL__.cmd 属性调用（而非闭包内 cmd 直调），
      宿主/harness 的包装器（命令日志、遥测）才能截获每一笔命令 */
@@ -6041,27 +6048,50 @@
      ——旧快照里同叠还在，重选重发=C# 侧 ItemOf 已查无=MarkFeedFail("noitem") 假报。 */
   function glistPickFefo(row, nameOnly, sceneKey) {
     var best = null, bestTl = 0, bestSrc = null;
-    var infl = GLINF[sceneKey] && GLINF[sceneKey].ids;
     for (var si = 0; si < row.srcs.length; si++) {
       var arr = store.items[row.srcs[si][0]] || [];
       for (var i = 0; i < arr.length; i++) {
         var it = arr[i]; if (!it) continue;
-        if (infl && infl[it[0]]) continue;
+        var cnt = it[2] || 1;
+        if (glInflightCount(sceneKey, it[0]) >= cnt) continue;
         if (!(nameOnly ? glistNameOf(it[1]) === row.name : glistItemKey(it, sceneKey) === row.key)) continue;
         var tl = it[3] || 0;
         if (best === null || tl < bestTl) { best = it; bestTl = tl; bestSrc = row.srcs[si][0]; }
       }
     }
-    return best === null ? null : { id: best[0], srcKey: bestSrc };
+    return best === null ? null : { id: best[0], srcKey: bestSrc, count: best[2] || 1 };
   }
-  /* 在途实例登记（同上批改）：sceneKey -> {ids:{id:1}, rev, at}——cmdOut 发出即记；解锁=新包
-     （rev 推进，600ms 让过命令 drain 周期防竞态）或 2500ms 超时兜底（推送丢失不死锁）。 */
   var GLINF = {};
+  function glInflightCount(key, id) {
+    var list = GLINF[key];
+    if (!list || !list.length) return 0;
+    var sum = 0;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) sum += list[i].n;
+    return sum;
+  }
+  function glInflightAdd(key, id, n, seq, rev) {
+    var list = GLINF[key] || (GLINF[key] = []);
+    list.push({ id: id, n: n || 1, seq: seq || 0, rev: rev, at: Date.now() });
+  }
   function glInflightSweep(key) {
-    var inf = GLINF[key];
-    if (!inf || !inf.at) return;
-    var age = Date.now() - inf.at;
-    if ((store.rev !== inf.rev && age > 600) || age > 2500) { inf.ids = {}; inf.at = 0; inf.rev = store.rev; }
+    var list = GLINF[key];
+    if (!list || !list.length) return;
+    var now = Date.now();
+    var ack = (store.ctx && typeof store.ctx.cmdAck === 'number') ? store.ctx.cmdAck : null;
+    var keep = [];
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      var age = now - e.at;
+      if (age > 2500) continue;
+      if (e.seq > 0 && ack !== null) {
+        if (ack >= e.seq) continue;
+      } else if (store.rev !== e.rev) {
+        var minAge = e.seq === 0 ? 50 : 600;
+        if (age > minAge) continue;
+      }
+      keep.push(e);
+    }
+    GLINF[key] = keep;
   }
   function glistFeed(f, key) {
     glInflightSweep(f.key);
@@ -6069,60 +6099,43 @@
     if (!r || !r.srcs.length) return;
     var pick = glistPickFefo(r, false, f.key) || glistPickFefo(r, true, f.key);
     if (!pick) {
-      var infBusy = GLINF[f.key] && GLINF[f.key].at;
+      var infBusy = GLINF[f.key] && GLINF[f.key].length > 0;
       glistToast(f, infBusy ? '上一件还在转移中，稍候再点' : '未找到可用的' + r.name);
       return;
     }
     var srcName = '背包';
     for (var si2 = 0; si2 < r.srcs.length; si2++) if (r.srcs[si2][0] === pick.srcKey) srcName = r.srcs[si2][1];
-    var inf = GLINF[f.key] || (GLINF[f.key] = { ids: {}, rev: store.rev, at: 0 });
-    /* 在途登记只覆盖 cmdOut 三路（feed/basketPut/take——经 C# 队列+推送往返，窗口内重发同叠=
-       noitem 假报）；bag 源官方回放（ITEM_CLICK/MOUSE_ADD）即时直达不登记（RB-F6 教训：
-       误登记会把后续行选叠挤到异键上，且官方对失效 id 自校验无 mod 文案） */
+    var ctnObj = pick.srcKey === 'bag' ? null : ctnById(pick.srcKey);
+    var isGround = !!(ctnObj && ctnObj.kind === 'g');
+    var pieceN = isGround ? pick.count : 1;
+    var rev0 = store.rev;
     if (isLogisticsGlist(f.key)) {
       var ltab = logisticsTabOf(f);
-      inf.ids[pick.id] = 1; inf.at = Date.now(); inf.rev = store.rev;
-      cmdOut('logisticsPut', { owner: pick.srcKey === 'bag' ? store.bag : Number(pick.srcKey), item: pick.id, ev: ltab === 1 ? 'need' : 'box' });
+      var seqL = cmdOutSeq('logisticsPut', { owner: pick.srcKey === 'bag' ? store.bag : Number(pick.srcKey), item: pick.id, ev: ltab === 1 ? 'need' : 'box' });
+      glInflightAdd(f.key, pick.id, pieceN, seqL, rev0);
       glistToast(f, '已放 1 件 ' + r.name + ' → ' + (ltab === 1 ? '紧急需求' : '军用物资箱') + '（取自 ' + srcName + '）');
     } else if (D.feed === 'fuel') {
-      inf.ids[pick.id] = 1; inf.at = Date.now(); inf.rev = store.rev;
-      cmdOut('feed', { owner: pick.srcKey === 'bag' ? store.bag : Number(pick.srcKey), item: pick.id });
-      glistToast(f, '已送出 1 件 ' + r.name + ' → ' + D.target + '（取自 ' + srcName + '）'); /* 送出≠已入：失败经 ctx.feedFail 面（终审 I1/I2） */
+      var seqF = cmdOutSeq('feed', { owner: pick.srcKey === 'bag' ? store.bag : Number(pick.srcKey), item: pick.id });
+      glInflightAdd(f.key, pick.id, pieceN, seqF, rev0);
+      glistToast(f, '已送出 1 件 ' + r.name + ' → ' + D.target + '（取自 ' + srcName + '）');
     } else if (D.feed === 'basket') {
-      /* 禁入预检（官方 IsBasketForbidItem 口径置灰行——右键直接拒绝零 op，basket spec §5.2） */
       var bkt = store.ctx && store.ctx.basket;
       if (bkt && bkt.forbid && bkt.forbid.indexOf(r.cfg) >= 0) {
         glistToast(f, '篮子不收这件：' + r.name);
         return;
       }
-      /* 篮子救援 glist（basket spec §5.1）：1 件直放篮子——C# 走官方快转动作（满/禁预检+
-         官方校验全在 C# 侧；柜源不落包直达由 C# 拆件中转，对玩家=一步）。失败经 ctx.feedFail
-         （glistSettle 优先面，fuel 同款）；不 forge SWITCH_BAG（篮子模式重绑语义异形，官方
-         快转动作自带官方链刷新） */
-      inf.ids[pick.id] = 1; inf.at = Date.now(); inf.rev = store.rev;
-      cmdOut('basketPut', { owner: pick.srcKey === 'bag' ? store.bag : Number(pick.srcKey), item: pick.id });
+      var seqB = cmdOutSeq('basketPut', { owner: pick.srcKey === 'bag' ? store.bag : Number(pick.srcKey), item: pick.id });
+      glInflightAdd(f.key, pick.id, pieceN, seqB, rev0);
       glistToast(f, '已放 1 件 ' + r.name + ' → 篮子（取自 ' + srcName + '）');
     } else if (pick.srcKey === 'bag') {
-      /* v2.2.5 三单#2：官方路由逐字（RatCage.html onItemClick）——活猎物+笼位有空=MOUSE_ADD
-         入笼位；笼位满/死猎物=ITEM_CLICK rightClick 落食物仓（官方侧自校验飘字）；食物行同径
-         2026-11-17 连点往返根治（实报：酿酒/染料快速点西瓜=过去又回来）：bag 源回放落地前
-         store.items 仍旧（A 仍在背包数组），第 2 发 FEFO 又挑 A——官方对已入槽实例的
-         ITEM_CLICK/MOUSE_ADD=「槽侧点击取回」语义，把 A 弹回背包。登记 GLINF（挑件自动
-         避开在途实例，同 fuel/basket/slotFeed 三路；rev 推进/600ms/2500ms 超时解锁健壮，
-         RB-F6 教训的是解锁时机而非登记本身）。背包仅剩在途一件时 pick=null → busy 文案。 */
       var livePreyBag = glistRowIsLivePrey(f, r) && glistRatSlotFree(f);
-      inf.ids[pick.id] = 1; inf.at = Date.now(); inf.rev = store.rev;
+      glInflightAdd(f.key, pick.id, 1, 0, rev0);
       if (livePreyBag) { glistMouseReplay(f, pick.id); glistToast(f, '已移 1 件 ' + r.name + ' → 笼位（取自 背包）'); }
       else { glistDyeReplay(f, pick.id); glistToast(f, '已送出 1 件 ' + r.name + ' → ' + D.target + '（取自 背包）'); }
     } else {
-      /* 柜源一步直达（2026-11-14 作者令「不经背包中转」）：C# slotFeed 同拍完成拆1件柜→包
-         （silent）→落包定位→官方 ItemClick/MouseAdd 动作直发（OpFeed/OpBasketPut 两跳同拍
-         闭环同款），中间态零渲染。旧径 take+GLPENDQ 落包回放退役——JS 往返两拍间可插入下一次
-         点击=「右键点快了先移过去再回来」竞态的结构性根因。ev=官方口径路由（mouse=活鼠且笼位
-         有空，JS 判定留此，C# 只发动作不复刻）；失败经 ctx.feedFail（fuel/basket 同面）。 */
       var ev2 = (glistRowIsLivePrey(f, r) && glistRatSlotFree(f)) ? 'mouse' : 'item';
-      inf.ids[pick.id] = 1; inf.at = Date.now(); inf.rev = store.rev;
-      cmdOut('slotFeed', { owner: Number(pick.srcKey), item: pick.id, ev: ev2 });
+      var seqS = cmdOutSeq('slotFeed', { owner: Number(pick.srcKey), item: pick.id, ev: ev2 });
+      glInflightAdd(f.key, pick.id, pieceN, seqS, rev0);
       glistToast(f, '已移 1 件 ' + r.name + '（取自 ' + srcName + '）→ ' + (ev2 === 'mouse' ? '笼位' : D.target));
     }
   }

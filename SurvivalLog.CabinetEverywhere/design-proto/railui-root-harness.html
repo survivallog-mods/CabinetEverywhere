@@ -318,7 +318,7 @@ window.__HZ_READY__ = function () {
         { bagOwnerId: owner, bagCols: 12, bagRows: rows, bagItems: bagItems } });
       log('mock C# switchBag→官方 BagMsg（' + pageSB + ' owner=' + owner + ' items=' + bagItems.length + ' rows=' + rows + '）');
     }
-    if (op === 'feed' && payload && payload.owner != null && payload.item) {
+    if (op === 'feed' && !window.__HZ_NOFEEDMOCK__ && payload && payload.owner != null && payload.item) {
       /* mock C# OpFeed 两跳保真（fuelgen spec；bagtabs 族按 current 页分流）：柜中物品移除→
          燃料队列+1；队列 DOM 由夹具 BagMsg fuelItems 驱动——回发官方消息（data 只带
          fuelItems，夹具 LAST 合并语义）+pushCtx */
@@ -404,6 +404,7 @@ window.__HZ_READY__ = function () {
       ctx.storeAllDone = true;
       ctx.storeAllRes = window.__HZ_STOREDONE__;
     }
+    if (typeof window.__HZ_CMDACK__ === 'number') ctx.cmdAck = window.__HZ_CMDACK__;
     /* glist 恒开（2026-11-16 开关退役批）：五 glist 页 ctx.glistOn 恒 true（C# 无条件下发，
        EnableGlist 系列、EnableDye、EnableHeater、EnableFuelGen 开关已删）；fgOn/heaterOn 契约
        字段随开关退役不再下发（JS 消费已删）。__HZ_GLIST__ 钮保留为 harness 覆盖位 */

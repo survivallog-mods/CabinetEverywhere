@@ -81,6 +81,15 @@ internal static class MoveNotifyCoalescer
                      })
                 patched += PatchWindow(h, im, name);
 
+            var onQuickMove = AccessTools.Method(im, "OnQuickMoveItem", new[] { typeof(long), typeof(long), typeof(long) });
+            if (onQuickMove != null)
+            {
+                h.Patch(onQuickMove,
+                    prefix: new HarmonyMethod(typeof(MoveNotifyCoalescer), nameof(EnterPrefixQuickMove)) { priority = Priority.First },
+                    finalizer: new HarmonyMethod(typeof(MoveNotifyCoalescer), nameof(ExitFinalizerQuickMove)));
+                patched++;
+            }
+
             // ①（V1.3）无参窗：批量拾取两入口（OnRequestPickAll 官方列表全拾 + OnGroundDockPick
             // 脚边横排批拾——实测 142s 卡死：mod 侧栏拾取/脚边拾取不走已包的搬运窗，每件 21015
             // 全链放行）。无参 → 批末走空对兜底（见 Exit）。
@@ -257,6 +266,30 @@ internal static class MoveNotifyCoalescer
         NotePair(fromOwnerId, toOwnerId);
     }
 
+    private static void EnterPrefixQuickMove(long __1, long __2, out bool __state)
+    {
+        var pg = RailData.ActivePageCached();
+        if (pg == "BrewPanel" || pg == "DyePanel" || pg == "RatCage"
+            || pg == "Shredder" || pg == "Compressor" || pg == "GreenhouseBuild")
+        {
+            EnterWindow();
+            NotePair(__1, __2);
+            __state = true;
+            return;
+        }
+        __state = false;
+    }
+
+    private static Exception ExitFinalizerQuickMove(bool __state, Exception __exception)
+    {
+        if (__state)
+        {
+            try { Exit(); }
+            catch (Exception e) { CabinetEverywherePlugin.Log.LogWarning("[CE.搬运合并] 出窗异常: " + e.Message); }
+        }
+        return __exception;
+    }
+
     /// <summary>无参窗入口（丢弃/批量拾取：批末走空对兜底）。</summary>
     private static void EnterPrefixNp()
     {
@@ -331,7 +364,7 @@ internal static class MoveNotifyCoalescer
         var im = RailData.ItemMgr();
         int flushed = 0;
         var swallowedAny = _swallowAdd > 0 || _swallowDel > 0 || _swallowSync > 0 || _swallowRefresh > 0;
-        if (im != null && _pairs.Count > 0)
+        if (swallowedAny && im != null && _pairs.Count > 0)
         {
             foreach (var kv in _pairs)
                 foreach (var to in kv.Value)

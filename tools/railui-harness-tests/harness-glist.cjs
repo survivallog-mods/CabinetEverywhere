@@ -724,6 +724,49 @@ function check(name, ok, detail) {
     const sf4 = rd4 ? (rd4.calls || []).filter((c) => c[0] === 'slotFeed').pop() : null;
     check('RB-D4-brew-key-variant-slotfeed', rowIdx >= 0 && !!sf4 && sf4[1].owner === 900102 && sf4[1].item === 915 && sf4[1].ev === 'item',
       'rowIdx=' + rowIdx + ' slotFeed=' + JSON.stringify(sf4) + '（甄别：须传柜中烈变体叠 915）');
+
+    /* RB-D5：酿酒桶右键按件数记账连点（柜源 slotFeed + 背包源 ITEM_CLICK），不再单点锁整叠 */
+    await page.evaluate(() => { window.__CERAIL__.drain(); window.__HZ_CMDACK__ = undefined; });
+    await setMockItems({
+      bag: [],
+      '900102': [[916, 2, 5, 36000, 0, 0, 1, 1, 0, 38, 2]]
+    }, [900102]);
+    await pushCtx('BrewPanel'); await page.waitForTimeout(80);
+    const brewCabBurst = await cmdSpy(() => wrapSent(async () => {
+      for (let i = 0; i < 6; i++) { await d.click('.srg-row', { button: 'right' }); await page.waitForTimeout(20); }
+      return true;
+    }));
+    const brewCabSfs = (brewCabBurst.calls || []).filter((c) => c[0] === 'slotFeed');
+    const brewCabToast = await d.evaluate(() => (document.getElementById('srgToast') || {}).textContent || '').catch(() => '');
+    const brewDrained = await page.evaluate(() => JSON.parse(window.__CERAIL__.drain()));
+    const brewLastSeq = brewDrained.filter((c) => c.op === 'slotFeed').map((c) => c._seq).pop() || 0;
+    check('RB-D5a-brew-cab-stacked-burst', brewCabSfs.length === 5 && brewCabSfs.every((c) => c[1].item === 916 && c[1].owner === 900102),
+      'count=' + brewCabSfs.length);
+    check('RB-D5a-brew-cab-6th-busy', brewCabToast.indexOf('还在转移中') >= 0, brewCabToast);
+    await page.evaluate((ack) => { window.__HZ_CMDACK__ = ack; }, brewLastSeq);
+    await pushCtx('BrewPanel'); await page.waitForTimeout(30);
+    const brewCabUnlock = await cmdSpy(() => wrapSent(async () => {
+      await d.click('.srg-row', { button: 'right' }); await page.waitForTimeout(20); return true;
+    }));
+    check('RB-D5a-brew-cab-ack-unlock', (brewCabUnlock.calls || []).filter((c) => c[0] === 'slotFeed').length === 1,
+      JSON.stringify(brewCabUnlock.calls));
+    await page.evaluate(() => { window.__CERAIL__.drain(); window.__HZ_CMDACK__ = undefined; });
+
+    await setMockItems({
+      bag: [[903, 2, 4, 0, 0, 0, 1, 1, 0, 38, 2]],
+      '900102': []
+    }, [900102]);
+    await pushCtx('BrewPanel'); await page.waitForTimeout(80);
+    const brewBagBurst = await cmdSpy(() => wrapSent(async () => {
+      for (let i = 0; i < 5; i++) { await d.click('.srg-row', { button: 'right' }); await page.waitForTimeout(20); }
+      return (await sentNow()).filter((c) => c[0] === 'ITEM_CLICK');
+    }));
+    const brewBagSent = Array.isArray(brewBagBurst.r) ? brewBagBurst.r : [];
+    const brewBagToast = await d.evaluate(() => (document.getElementById('srgToast') || {}).textContent || '').catch(() => '');
+    check('RB-D5b-brew-bag-stacked-burst', brewBagSent.length === 4 && brewBagSent.every((c) => c[1].itemId === 903 && c[1].rightClick === true),
+      'sent=' + brewBagSent.length);
+    check('RB-D5b-brew-bag-5th-busy', brewBagToast.indexOf('还在转移中') >= 0, brewBagToast);
+    await page.evaluate(() => { window.__CERAIL__.drain(); window.__HZ_CMDACK__ = undefined; });
   }
 
   /* ---- §装配 RB-E（rat-brew glist Task4）：rail 页宿主接管/格子态 srg-plain（页脚三件保留+
@@ -1038,9 +1081,79 @@ function check(name, ok, detail) {
     }).catch(() => null);
     check('FD5-glg-rehydrate', !!rehyd && rehyd.v === '木柴' && rehyd.rows.length === 1 && rehyd.rows[0] === '木柴', JSON.stringify(rehyd));
     await d.fill('#srgQ', '');
-    /* FD6 在途去重（实机批改 2026-11-12「连点报物品已不在柜中」）：同键两叠行内快速连点 3 次
-       ——无新包窗口内 FEFO 只能各发一次（第 3 次在途全占=拦截 toast）；解锁（超时兜底）后恢复 */
-    await setMockItems({ bag: [[972, 11, 5, 0, 0, 0, 1, 1, 0], [973, 11, 3, 0, 1, 0, 1, 1, 0]] }, [900105]);
+    /* FD6 在途按件数记账 + cmdAck 精确解锁：
+       ① 堆叠连点：单叠柴油×5 快速连点 5 下全放行，第 6 下超余量拦截 busy；
+       ② 单件防重：两叠各 1 件快速连点 3 下只各发 1 次，第 3 下拦截 busy；
+       ③ cmdAck 即时解锁：旧 ack（< lastSeq）不提前解锁，新 ack（>= lastSeq）<100ms 立即解锁（不等 600ms）；
+       ④ 地面整叠锁：地面掉落整叠捡起，连点第 2 下拦截 busy；
+       ⑤ 无 cmdAck 时超时兜底（2.5s）照常解锁。 */
+    await page.evaluate(() => { window.__CERAIL__.drain(); window.__HZ_CMDACK__ = undefined; });
+    await setMockItems({ bag: [[971, 11, 5, 0, 0, 0, 1, 1, 0]] }, [900105]);
+    await pushCtx('Heater'); await scan(); await gwait('Heater'); await page.waitForTimeout(80);
+    const stackedBurst = await cmdSpy(async () => {
+      const idx = await d.evaluate(() => Array.from(document.querySelectorAll('.srg-row')).findIndex((r) => r.textContent.indexOf('柴油') >= 0)).catch(() => -1);
+      if (idx < 0) return 'NOROW';
+      for (let i = 0; i < 6; i++) { await d.click('.srg-row:nth-child(' + (idx + 1) + ')', { button: 'right' }); await page.waitForTimeout(20); }
+      return true;
+    });
+    const stackedFeeds = (stackedBurst.calls || []).filter((c) => c[0] === 'feed');
+    const stackedToast = await d.evaluate(() => { const t = document.getElementById('srgToast'); return t ? t.textContent : ''; }).catch(() => '');
+    const stackedDrained = await page.evaluate(() => JSON.parse(window.__CERAIL__.drain()));
+    const stackedSeqs = stackedDrained.filter((c) => c.op === 'feed').map((c) => c._seq);
+    check('FD6a-stacked-burst-count', stackedBurst.r === true && stackedFeeds.length === 5 && stackedFeeds.every((c) => c[1].item === 971),
+      JSON.stringify(stackedFeeds.map((c) => c[1].item)));
+    check('FD6a-stacked-6th-busy', stackedToast.indexOf('还在转移中') >= 0, stackedToast);
+    check('FD6a-cmd-seq-monotonic', stackedSeqs.length === 5 && stackedSeqs.every((s, idx) => typeof s === 'number' && s > 0 && (idx === 0 || s > stackedSeqs[idx - 1])),
+      JSON.stringify(stackedSeqs));
+
+    /* cmdAck 即时解锁验证：旧 ack（< 首条 seq）不提前解锁，达标 ack（>= 末条 seq）立刻解（无需等 600ms） */
+    const firstStackedSeq = stackedSeqs[0] || 0;
+    const lastStackedSeq = stackedSeqs[stackedSeqs.length - 1] || 0;
+    await page.evaluate((ack) => { window.__HZ_CMDACK__ = ack; }, Math.max(0, firstStackedSeq - 1));
+    await pushCtx('Heater'); await page.waitForTimeout(30);
+    const staleAckTry = await cmdSpy(async () => {
+      const idx = await d.evaluate(() => Array.from(document.querySelectorAll('.srg-row')).findIndex((r) => r.textContent.indexOf('柴油') >= 0)).catch(() => -1);
+      if (idx < 0) return 'NOROW';
+      await d.click('.srg-row:nth-child(' + (idx + 1) + ')', { button: 'right' }); await page.waitForTimeout(20);
+      return true;
+    });
+    check('FD6c-stale-ack-keeps-lock', staleAckTry.r === true && (staleAckTry.calls || []).filter((c) => c[0] === 'feed').length === 0,
+      JSON.stringify(staleAckTry.calls));
+    await page.evaluate((ack) => { window.__HZ_CMDACK__ = ack; }, lastStackedSeq);
+    await pushCtx('Heater'); await page.waitForTimeout(30);
+    const freshAckTry = await cmdSpy(async () => {
+      const idx = await d.evaluate(() => Array.from(document.querySelectorAll('.srg-row')).findIndex((r) => r.textContent.indexOf('柴油') >= 0)).catch(() => -1);
+      if (idx < 0) return 'NOROW';
+      await d.click('.srg-row:nth-child(' + (idx + 1) + ')', { button: 'right' }); await page.waitForTimeout(20);
+      return true;
+    });
+    check('FD6c-fresh-ack-instant-unlock', freshAckTry.r === true && (freshAckTry.calls || []).filter((c) => c[0] === 'feed').length === 1,
+      JSON.stringify(freshAckTry.calls));
+    await page.evaluate(() => { window.__CERAIL__.drain(); window.__HZ_CMDACK__ = undefined; });
+
+    /* 地面整叠锁：地面虚拟容器 (-101, kind='g') 5 件一叠连点 2 下只发 1 次，第 2 下拦截 busy */
+    await page.evaluate((base) => {
+      window.__HZ_NOFEEDMOCK__ = true;
+      const m = JSON.parse(JSON.stringify(base));
+      m.ctn = [[-101, '脚边', 'g', 0]];
+      m.items = { bag: [], '-101': [[974, 11, 5, 0, 0, 0, 1, 1, 0]] };
+      window.__HZ_MOCKSET__(m);
+    }, BASE_MOCK);
+    await pushCtx('Heater'); await scan(); await gwait('Heater'); await page.waitForTimeout(60);
+    const groundBurst = await cmdSpy(async () => {
+      const idx = await d.evaluate(() => Array.from(document.querySelectorAll('.srg-row')).findIndex((r) => r.textContent.indexOf('柴油') >= 0)).catch(() => -1);
+      if (idx < 0) return 'NOROW';
+      for (let i = 0; i < 2; i++) { await d.click('.srg-row:nth-child(' + (idx + 1) + ')', { button: 'right' }); await page.waitForTimeout(20); }
+      return true;
+    });
+    const groundFeeds = (groundBurst.calls || []).filter((c) => c[0] === 'feed');
+    const groundToast = await d.evaluate(() => { const t = document.getElementById('srgToast'); return t ? t.textContent : ''; }).catch(() => '');
+    check('FD6d-ground-whole-stack-lock', groundBurst.r === true && groundFeeds.length === 1 && groundToast.indexOf('还在转移中') >= 0,
+      'feeds=' + groundFeeds.length + ' toast=' + groundToast);
+    await page.evaluate(() => { window.__HZ_NOFEEDMOCK__ = false; });
+
+    /* 单件两叠防重 + 超时兜底解锁（无 cmdAck） */
+    await setMockItems({ bag: [[972, 11, 1, 0, 0, 0, 1, 1, 0], [973, 11, 1, 0, 1, 0, 1, 1, 0]] }, [900105]);
     await pushCtx('Heater'); await scan(); await gwait('Heater'); await page.waitForTimeout(80);
     const burst = await cmdSpy(async () => {
       const idx = await d.evaluate(() => Array.from(document.querySelectorAll('.srg-row')).findIndex((r) => r.textContent.indexOf('柴油') >= 0)).catch(() => -1);

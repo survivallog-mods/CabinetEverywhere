@@ -535,10 +535,25 @@ internal static class RailData
         try { CabinetEverywherePlugin.Log.LogInfo("[CERail] 世界重绑：管线按新开机复位（owner/签名/force 全清+立即重推——治「重读档后排序彻底失效」）"); } catch { }
     }
 
+    private static bool _urgentPending;
+    internal static bool UrgentPending => _urgentPending;
+    internal static void MarkUrgent() => _urgentPending = true;
+    internal static void ConsumeUrgent() => _urgentPending = false;
+
+    internal static bool IsInteractiveSync(long fromOwnerId, long toOwnerId)
+    {
+        var page = ActivePageCached();
+        if (page == null) return false;
+        if (_bagOwner > 0 && (fromOwnerId == _bagOwner || toOwnerId == _bagOwner)) return true;
+        if (!GlistOnOf(page)) return false;
+        return (fromOwnerId > 0 && !IsKnownCtn(fromOwnerId)) || (toOwnerId > 0 && !IsKnownCtn(toOwnerId));
+    }
+
     /// <summary>rev 强制 +1 并重推（T7 命令执行后调用）：仅置脏标记，下一周期 BuildJson 消费。</summary>
-    internal static void ForceRepublish()
+    internal static void ForceRepublish(bool urgent = false)
     {
         _forcePending = true;
+        if (urgent) _urgentPending = true;
     }
 
     /// <summary>storeAll 跨帧任务完成哨兵（方案 A 终案，RailCommands.FinishStoreTask 置位）：
@@ -695,6 +710,7 @@ internal static class RailData
         _storeResPending = null;
         // feed 失败码一次性标志（fuelgen bagtabs 页消费；空串=无失败。推出即清与 lastTidyFail 同点位）
         sb.Append(",\"feedFail\":\"").Append(EscapeJs(_feedFailPending ?? "")).Append('"');
+        sb.Append(",\"cmdAck\":").Append(RailCommands.LastDoneSeq);
         // glistOn（v1.9.0 global-storage-list）：五 glist 页（染料桶/暖炉/发电机/老鼠笼/酿酒桶）
         // 恒 true——作者令 2026-11-16「必须启用，不留开关不留回退面」（fgOn/heaterOn 契约字段与
         // EnableGlist*/EnableDye/EnableHeater/EnableFuelGen 开关随批退役，老 cfg 残留值忽略）；
@@ -1211,6 +1227,8 @@ internal static class RailData
                 try { cfg = it.ItemConfigId; count = it.ItemCount; timeLeft = it.TimeLeft; polluted = it.Polluted; } catch { }
 
                 GameCore.HotUpdate.Config_Item ic = null;
+                bool earlyBurnable = false, earlyCanBrew = false, earlyHasPig = false, earlyChecked = false;
+                int earlyPrey = 0;
                 if (flt != null && flt.Drop)
                 {
                     if (flt.IsLogistics && !LogisticsGlist.RowKeep(cfg)) return;
@@ -1220,6 +1238,45 @@ internal static class RailData
                         int cat = 0;
                         try { cat = ic?.Category ?? 0; } catch { }
                         if (!flt.BasketCats.Contains(cat)) return;
+                    }
+                    else if (!flt.IsLogistics)
+                    {
+                        try { itemDict?.TryGetValue(cfg, out ic); } catch { }
+                        earlyChecked = true;
+                        bool reject = false;
+                        if (flt.Page == "FuelGenerator" || flt.Page == "Heater")
+                        {
+                            earlyBurnable = flt.IsReactor ? RailGlistRule.ReactorRadiationOf(cfg) > 0 : (ic != null && SafeBurnable(ic));
+                            reject = !earlyBurnable;
+                        }
+                        else if (flt.Page == "DyePanel")
+                        {
+                            try { earlyHasPig = DyePigOf(cfg) != "[]"; } catch { }
+                            reject = !earlyHasPig;
+                        }
+                        else if (flt.Page == "BrewPanel")
+                        {
+                            try { earlyCanBrew = ic != null && ic.CanBrew; } catch { }
+                            reject = !earlyCanBrew;
+                        }
+                        else if (flt.Page == "RatCage")
+                        {
+                            try { earlyPrey = RatPreyKind(cfg); } catch { }
+                            int catR = 0;
+                            try { catR = ic?.Category ?? 0; } catch { }
+                            reject = earlyPrey == 0 && catR != 1 && catR != 2;
+                        }
+                        if (reject)
+                        {
+                            if (flt.HiddenKinds != null)
+                            {
+                                var kn = "";
+                                try { kn = ic == null ? "" : (string.IsNullOrEmpty(ic.ItemName_Local) ? ic.ItemName : ic.ItemName_Local); } catch { }
+                                ReadAttrAndUses(it, out var aSig, out var uVal, out var uMax);
+                                flt.HiddenKinds.Add(RailGlistRule.KindKey(kn, uVal, uMax, aSig));
+                            }
+                            return;
+                        }
                     }
                 }
 
@@ -1246,26 +1303,7 @@ internal static class RailData
                     nums = RailSortMath.Of(it, ic, tradeScene, nowHours);
                 }
 
-                // glist（v1.9.0 批改#1 三追）：attrSig=随机词条签名（**原始 InstanceVD**）——合并键
-                // =物品名+attrSig 的唯一属性依据。剥掉一切瞬态：使用次数（s 值乘了 UseTimes，随吃
-                // 递减=吃一口裂一行的假拆）、滋养天赋（玩家成长全叠同变）、保鲜（flags/timeLeft 食物
-                // 态位燃料恒 0）。无实例掷值（包装食品/燃料/材料）=空串（同名全并）。
-                string attrSig = "";
-                try
-                {
-                    var iv2 = it.InstanceVD;
-                    if (iv2 != null && iv2.Length >= 5 && (iv2[0] != 0f || iv2[1] != 0f || iv2[2] != 0f || iv2[3] != 0f || iv2[4] != 0f))
-                        attrSig = iv2[0].ToString("0.###", CultureInfo.InvariantCulture) + "|" + iv2[1].ToString("0.###", CultureInfo.InvariantCulture)
-                            + "|" + iv2[2].ToString("0.###", CultureInfo.InvariantCulture) + "|" + iv2[3].ToString("0.###", CultureInfo.InvariantCulture)
-                            + "|" + iv2[4].ToString("0.###", CultureInfo.InvariantCulture);
-                }
-                catch { }
-
-                // v2（作者 2026-11-08 终案）：uses/useMax=原始剩余/最大使用次数（仅 MaxUseTimes>0 的
-                // 多用途物品携带——非料理食物/药物/书籍同口径）——合并键第三维+行上官方「剩余/最大」
-                // 徽章（item-use 方案镜像）；null=无该维度（材料/燃料等同名即并）。
-                int? usesVal = null, usesMaxVal = null;
-                try { var um = it.MaxUseTimes; if (um > 0) { usesVal = Math.Max(1, it.UseTimes); usesMaxVal = um; } } catch { }
+                ReadAttrAndUses(it, out string attrSig, out int? usesVal, out int? usesMaxVal);
 
                 // 列表页/吊栏行筛选（spec §C/§D）：Drop=true 的 owner 滤掉不输出（行未落笔 rows 不变）；
                 // Drop=false（背包/当前柜）仅计 HiddenKinds——行照常输出，列表态由 JS 按同谓词藏。
@@ -1284,13 +1322,10 @@ internal static class RailData
                     }
                     else
                     {
-                        bool burnable = false, canBrew = false, hasPig = false;
-                        int prey = 0;
-                        if (flt.IsReactor) burnable = RailGlistRule.ReactorRadiationOf(cfg) > 0;
-                        else { try { burnable = ic != null && ic.Burnable; } catch { } }
-                        try { canBrew = ic != null && ic.CanBrew; } catch { }
-                        if (flt.Page == "RatCage") { try { prey = RatPreyKind(cfg); } catch { } }
-                        if (flt.Page == "DyePanel") { try { hasPig = DyePigOf(cfg) != "[]"; } catch { } }
+                        bool burnable = earlyChecked ? earlyBurnable : (flt.IsReactor ? RailGlistRule.ReactorRadiationOf(cfg) > 0 : SafeBurnable(ic));
+                        bool canBrew = earlyChecked ? earlyCanBrew : SafeCanBrew(ic);
+                        bool hasPig = earlyChecked ? earlyHasPig : (flt.Page == "DyePanel" && SafeHasPig(cfg));
+                        int prey = earlyChecked ? earlyPrey : (flt.Page == "RatCage" ? SafeRatPrey(cfg) : 0);
                         float s1v = nums.Stats[0] ?? 0;
                         keep = RailGlistRule.Keep(flt.Page, burnable, hasPig, prey, s1v, canBrew);
                     }
@@ -1322,14 +1357,33 @@ internal static class RailData
         catch { }
     }
 
+    private static bool SafeBurnable(GameCore.HotUpdate.Config_Item ic) { try { return ic != null && ic.Burnable; } catch { return false; } }
+    private static bool SafeCanBrew(GameCore.HotUpdate.Config_Item ic) { try { return ic != null && ic.CanBrew; } catch { return false; } }
+    private static bool SafeHasPig(int cfg) { try { return DyePigOf(cfg) != "[]"; } catch { return false; } }
+    private static int SafeRatPrey(int cfg) { try { return RatPreyKind(cfg); } catch { return 0; } }
+
+    private static void ReadAttrAndUses(GameCore.HotUpdate.Battle.Logic.ItemData it, out string attrSig, out int? usesVal, out int? usesMaxVal)
+    {
+        attrSig = "";
+        try
+        {
+            var iv2 = it.InstanceVD;
+            if (iv2 != null && iv2.Length >= 5 && (iv2[0] != 0f || iv2[1] != 0f || iv2[2] != 0f || iv2[3] != 0f || iv2[4] != 0f))
+                attrSig = iv2[0].ToString("0.###", CultureInfo.InvariantCulture) + "|" + iv2[1].ToString("0.###", CultureInfo.InvariantCulture)
+                    + "|" + iv2[2].ToString("0.###", CultureInfo.InvariantCulture) + "|" + iv2[3].ToString("0.###", CultureInfo.InvariantCulture)
+                    + "|" + iv2[4].ToString("0.###", CultureInfo.InvariantCulture);
+        }
+        catch { }
+        usesVal = null;
+        usesMaxVal = null;
+        try { var um = it.MaxUseTimes; if (um > 0) { usesVal = Math.Max(1, it.UseTimes); usesMaxVal = um; } } catch { }
+    }
+
     private static string NumOrNull(int? v) => v.HasValue ? v.Value.ToString(CultureInfo.InvariantCulture) : "null";
 
-    /// <summary>
-    /// flags：bit0=污染 bit1=过期 bit2=临期。
-    /// 过期=可腐坏（Life&gt;0）且 TimeLeft≤0；临期照 FoodPreservationRules.IsNearExpiry 公式形状
-    /// （剩余 ≤ maxDays，或 ≤ ratio×原始保质——ratio 项用 OriginalTimeLeft 比值，单位无关）。
-    /// TimeLeft 单位已定案=游戏小时（RailSortMath DaysLeftOf ÷24 成天；2026-11-01 缺陷单#1）。
-    /// </summary>
+    private static float _nearRatio = 0.2f, _nearMaxDays = 3f;
+    private static int _nearAtMs = int.MinValue;
+
     private static int ItemFlags(int life, int timeLeft, int origTimeLeft, bool polluted)
     {
         int flags = 0;
@@ -1337,13 +1391,18 @@ internal static class RailData
         if (life <= 0) return flags;
         if (timeLeft <= 0) { flags |= 2; return flags; }
 
-        float ratio = 0.2f, maxDays = 3f;
-        try { ratio = GameCore.HotUpdate.GameKey.GlobalSetting_NearExpiry_Ratio; } catch { }
-        try { maxDays = GameCore.HotUpdate.GameKey.GlobalSetting_NearExpiry_MaxDays; } catch { }
-        if (ratio < 0f) ratio = 0.2f;
-        if (maxDays <= 0f) maxDays = 3f;
-        if (origTimeLeft > 0 && timeLeft <= ratio * origTimeLeft) flags |= 4;
-        else if (timeLeft <= maxDays * 24f) flags |= 4;
+        int nowMs = Environment.TickCount;
+        if (nowMs - _nearAtMs >= 2000)
+        {
+            float r = 0.2f, md = 3f;
+            try { r = GameCore.HotUpdate.GameKey.GlobalSetting_NearExpiry_Ratio; } catch { }
+            try { md = GameCore.HotUpdate.GameKey.GlobalSetting_NearExpiry_MaxDays; } catch { }
+            _nearRatio = r < 0f ? 0.2f : r;
+            _nearMaxDays = md <= 0f ? 3f : md;
+            _nearAtMs = nowMs;
+        }
+        if (origTimeLeft > 0 && timeLeft <= _nearRatio * origTimeLeft) flags |= 4;
+        else if (timeLeft <= _nearMaxDays * 24f) flags |= 4;
         return flags;
     }
 

@@ -79,15 +79,18 @@ internal static class RailCommands
 
     /// <summary>待执行命令队列（红线1：回调线程 Enqueue，主帧 Pump 消费——ConcurrentQueue）。</summary>
     private static readonly ConcurrentQueue<Cmd> Pending = new();
+    private static long _lastDoneSeq;
 
     internal static int QueueDepth => Pending.Count;
+    internal static long LastDoneSeq => System.Threading.Interlocked.Read(ref _lastDoneSeq);
+    internal static void ResetAckSeq() => System.Threading.Interlocked.Exchange(ref _lastDoneSeq, 0);
 
     /// <summary>命令模型（契约字段的扁平载体；缺省=0/false/空——按 op 校验必填项）。</summary>
     private sealed class Cmd
     {
         public string Op;
         public bool All;
-        public long From, To, Owner, Cat, Item;
+        public long From, To, Owner, Cat, Item, Seq;
         public string Name;
         public string Key; // uiShow/uiClose/pinOrder/setFilter 页键（v1.8.5：sortBy 数据层排序已退役——排序=显示层，见 railui.page.js DISP）
         public string Sel; // v1.9.1：setFilter 筛选选中（"0"=全部柜子/"other"=未打标签/tagId）
@@ -167,6 +170,7 @@ internal static class RailCommands
         c.Owner = Lng(o, "owner");
         c.Cat = Lng(o, "cat");
         c.Item = Lng(o, "item");
+        c.Seq = Lng(o, "_seq");
         if (o.TryGetValue("name", out var nm) && nm is string s) c.Name = s;
         if (o.TryGetValue("key", out var ky) && ky is string ks) c.Key = ks;
         if (o.TryGetValue("sel", out var sl) && sl is string ss) c.Sel = ss;
@@ -211,20 +215,23 @@ internal static class RailCommands
         {
             int executed = 0;
             bool mutated = false;
+            bool needsRefresh = false;
             while (executed < MaxPerPump && Pending.TryDequeue(out var c))
             {
                 try { Execute(c); }
                 catch (Exception e) { WarnOnce("exec:" + c.Op, "命令 " + c.Op + " 执行异常: " + e.Message); }
-                mutated |= c.Op != "rename" && c.Op != "setTags" && c.Op != "rackOpen" && c.Op != "pinOrder" && c.Op != "setFilter"
+                if (c.Seq > LastDoneSeq) System.Threading.Interlocked.Exchange(ref _lastDoneSeq, c.Seq);
+                bool isMut = c.Op != "rename" && c.Op != "setTags" && c.Op != "rackOpen" && c.Op != "pinOrder" && c.Op != "setFilter"
                     && c.Op != "ping" && c.Op != "detail" && c.Op != "idetail" && c.Op != "storeAbort";
+                mutated |= isMut;
+                if (isMut && !(c.Op == "slotFeed" && c.Ev != "mouse")) needsRefresh = true;
                 executed++;
             }
             if (executed > 0)
             {
-                if (mutated) RailData.RefreshActivePage(); // Bug3：官方格重渲染（直调 API 不触发官方推送）
-                // Bug3：重推耗时对账（BuildJson 全量 33 容器×数百行的主帧成本）
+                if (needsRefresh) RailData.RefreshActivePage();
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                RailData.ForceRepublish();
+                RailData.ForceRepublish(urgent: mutated);
                 long tPush = sw.ElapsedMilliseconds;
                 if (tPush > 150)
                     CabinetEverywherePlugin.Log.LogInfo($"[CERail] 命令泵本帧执行 {executed} 条（余量 {Pending.Count}）→ ForceRepublish {tPush}ms（>150ms 常驻打印）");
@@ -668,11 +675,12 @@ internal static class RailCommands
         }
         if (slots > 0 && queued >= slots) { RailData.MarkFeedFail("full"); return; }
 
-        // ③ 第一跳：柜→背包（整叠，silent=不弹官方 toast——结果经数据回推自渲染）。
-        //    glist 背包源（fromBag）：物品已在包，本跳整体跳过直落 ④ 重解析。
-        //    地面源（批改 2026-11-12）：官方实体拾取（整叠 TryPickupItem）替代搬运——
-        //    失败=背包满/负重拒（bagfull 口径）；成功后 ④ 重解析天然处理并叠。
-        if (!fromBag && c.Owner == RailGround.OwnerId)
+        long target = 0;
+        if (fromBag)
+        {
+            target = c.Item;
+        }
+        else if (c.Owner == RailGround.OwnerId)
         {
             if (RailGround.TakeToBag(new List<long> { c.Item }, bag, true) <= 0)
             {
@@ -680,40 +688,49 @@ internal static class RailCommands
                 return;
             }
         }
-        else if (!fromBag)
+        else
         {
-            var batch = new Il2CppSystem.Collections.Generic.List<long>();
-            batch.Add(c.Item);
-            int moved = im.TryQuickMoveItems(batch, c.Owner, bag, SilentQuickMove, false);
-            if (moved <= 0)
+            bool inStateCache = false;
+            try { inStateCache = RailData.ItemState()?.Cache?.ContainsKey(c.Item) == true; } catch { }
+            if (inStateCache)
             {
-                // 背包满 vs 物品消失：源物品仍在柜=背包满；已不在=noitem
-                RailData.MarkFeedFail(ItemOf(OwnerItems(im, c.Owner), c.Item) != null ? "bagfull" : "noitem");
-                return;
+                target = c.Item;
+            }
+            else
+            {
+                var batch = new Il2CppSystem.Collections.Generic.List<long>();
+                AddTakeOne(im, OwnerItems(im, c.Owner), c.Item, batch);
+                if (batch.Count == 0) { RailData.MarkFeedFail("noitem"); return; }
+                int moved = im.TryQuickMoveItems(batch, c.Owner, bag, SilentQuickMove, false);
+                if (moved <= 0)
+                {
+                    RailData.MarkFeedFail(ItemOf(OwnerItems(im, c.Owner), c.Item) != null ? "bagfull" : "noitem");
+                    return;
+                }
+                var movedId = batch[0];
+                if (ItemOf(OwnerItems(im, bag), movedId) != null) target = movedId;
             }
         }
 
-        // ④ 叠并重解析（终审 Important2 修正）：**先查原 InstanceId**——未并叠时原 id 存活
-        //（背包无同 cfg 叠，或同 cfg 满叠+有空位=建新叠两种情形都命中），仅查不到才按 cfg
-        // 遍历兜底（真并叠）。旧写法直接 cfg-first 遍历：满叠情形可能先命中背包 99 叠旧木柴
-        // =错喂整叠（点了柜里 5 根进了背包 99 根）。
-        long target = 0;
-        var bagInner = OwnerItems(im, bag);
-        if (ItemOf(bagInner, c.Item) != null) target = c.Item;
-        else if (bagInner != null)
+        if (target <= 0)
         {
-            try
+            var bagInner = OwnerItems(im, bag);
+            if (ItemOf(bagInner, c.Item) != null) target = c.Item;
+            else if (bagInner != null)
             {
-                foreach (var pair in bagInner) // 白名单单 owner 内遍历（非整个 OwnerCache——红线2）
+                try
                 {
-                    var it = pair.Value;
-                    if (it == null) continue;
-                    long id = 0; int cfg = 0;
-                    try { id = it.InstanceId; cfg = it.ItemConfigId; } catch { }
-                    if (id > 0 && cfg == cfgId) { target = id; break; }
+                    foreach (var pair in bagInner)
+                    {
+                        var it = pair.Value;
+                        if (it == null) continue;
+                        long id = 0; int cfg = 0;
+                        try { id = it.InstanceId; cfg = it.ItemConfigId; } catch { }
+                        if (id > 0 && cfg == cfgId) { target = id; break; }
+                    }
                 }
+                catch (Exception e) { WarnOnce("feed:iter", "背包叠并重解析遍历异常: " + e.Message); }
             }
-            catch (Exception e) { WarnOnce("feed:iter", "背包叠并重解析遍历异常: " + e.Message); }
         }
         if (target <= 0) { RailData.MarkFeedFail("noitem"); return; }
 

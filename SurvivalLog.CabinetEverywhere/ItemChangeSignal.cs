@@ -102,6 +102,8 @@ internal static class ItemChangeSignal
     {
         RailData.MarkOwnerDirty(fromOwnerId);
         RailData.MarkOwnerDirty(toOwnerId);
+        if (RailData.IsInteractiveSync(fromOwnerId, toOwnerId))
+            RailData.MarkUrgent();
     }
 
     private static void PreRefresh() => RailData.MarkGlobalDirty();

@@ -614,7 +614,8 @@ internal static class RailUi
         // （实测物品行 1492→1496→1493 逐包变）→ 每次结构变化=129KB 全量重推，8+ 连发=1MB 下发+
         // JS 全量渲染×8=游戏慢动作数秒。600ms 节流把连发合并到 2-3 包（哨兵/页面切换最多迟 600ms 无感）。
         long nowMs = System.Environment.TickCount64;
-        if (nowMs - _lastPushMs < 600 && _lastPushMs != 0) return -1;
+        long minGap = RailData.UrgentPending ? 60 : 600;
+        if (nowMs - _lastPushMs < minGap && _lastPushMs != 0) return -1;
         string page = RailData.ActivePageCached();
         bool pageChanged = !string.Equals(page, _lastPage, StringComparison.Ordinal);
         if (!pageChanged && !RailData.ItemsDirty()) return -1;
@@ -670,7 +671,8 @@ internal static class RailUi
             }
         }
         _lastPage = page;
-        _lastPushMs = nowMs; // 余波节流基准（本次推送时刻，见头注释）
+        _lastPushMs = nowMs;
+        RailData.ConsumeUrgent();
         return json.Length;
     }
 
@@ -833,6 +835,7 @@ internal static class RailUi
             _bootstrapLive = false;
             _probeState = 0;
             _lastInjMs = 0;
+            RailCommands.ResetAckSeq();
             CabinetEverywherePlugin.Log?.LogInfo("[CERail] 检测到 Root 重载，复位待重注");
         }
     }
@@ -873,6 +876,7 @@ internal static class RailUi
                         {
                             _bootstrapLive = false;
                             _probeState = 1;
+                            RailCommands.ResetAckSeq();
                         }
                     }));
             web.ExecuteJavaScript(ProbeJs, _probeCb);
